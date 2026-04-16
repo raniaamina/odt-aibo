@@ -1,71 +1,80 @@
 import { useState } from 'react'
-import { saveProvider, deleteProvider, fetchModels, setProviderModel, setActiveProvider } from '../api'
+import { saveProvider } from '../api'
 
-const TYPES = ['openai', 'anthropic', 'googleai', 'openrouter', 'ollama', 'lmstudio', 'custom']
+const TYPES = ['lmstudio', 'ollama', 'openai', 'anthropic', 'openrouter', 'googleai', 'custom']
+const LOCAL_TYPES = ['lmstudio', 'ollama']
 
-export default function ProviderForm({ providers, activeId, onChange }) {
-  const [draft, setDraft] = useState({ id: '', type: 'openai', label: '', base_url: '', api_key: '', model: '' })
+const TYPE_DEFAULTS = {
+  lmstudio:   { base_url: 'http://localhost:1234' },
+  ollama:     { base_url: 'http://localhost:11434' },
+  openai:     { base_url: '' },
+  anthropic:  { base_url: '' },
+  openrouter: { base_url: '' },
+  googleai:   { base_url: '' },
+  custom:     { base_url: '' },
+}
 
-  async function add() {
-    if (!draft.id || !draft.label) return alert('id and label required')
-    await saveProvider(draft)
-    onChange()
-    setDraft({ id: '', type: 'openai', label: '', base_url: '', api_key: '', model: '' })
+export default function ProviderForm({ onSave, onCancel }) {
+  const [form, setForm] = useState({
+    id: crypto.randomUUID(),
+    type: 'lmstudio',
+    label: '',
+    base_url: TYPE_DEFAULTS.lmstudio.base_url,
+    api_key: '',
+    model: '',
+  })
+
+  function set(key, val) { setForm(prev => ({ ...prev, [key]: val })) }
+
+  function handleTypeChange(type) {
+    setForm(prev => ({
+      ...prev,
+      type,
+      base_url: TYPE_DEFAULTS[type]?.base_url ?? '',
+      api_key: '',
+      model: '',
+    }))
   }
 
-  async function del(id) {
-    if (!confirm(`Delete provider ${id}?`)) return
-    await deleteProvider(id)
-    onChange()
-  }
-
-  async function refreshModels(id) {
-    const r = await fetchModels(id)
-    if (r.models) alert(`Models: ${r.models.join(', ')}`)
-    else alert('Failed')
-  }
-
-  async function activate(id) {
-    await setActiveProvider(id)
-    onChange()
-  }
-
-  async function pickModel(id, current) {
-    const m = prompt('Model id', current || '')
-    if (m == null) return
-    await setProviderModel(id, m)
-    onChange()
-  }
+  const isLocal = LOCAL_TYPES.includes(form.type)
 
   return (
-    <div>
-      <h2>Providers</h2>
-      {providers.map((p) => (
-        <div key={p.id} style={{ padding: '0.5rem', border: '1px solid #eee', borderRadius: 4, marginBottom: '0.5rem' }}>
-          <strong>{p.label}</strong> <span style={{ color: '#999', fontSize: 12 }}>({p.type})</span>
-          {activeId === p.id && <span style={{ color: '#4caf50', marginLeft: 8 }}>● active</span>}
-          <div style={{ fontSize: 12, color: '#666' }}>model: {p.model || '(none)'}</div>
-          <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
-            <button onClick={() => activate(p.id)}>Set Active</button>
-            <button onClick={() => pickModel(p.id, p.model)}>Set Model</button>
-            <button onClick={() => refreshModels(p.id)}>List Models</button>
-            <button onClick={() => del(p.id)} style={{ color: '#f44336' }}>Delete</button>
-          </div>
+    <div className="card" style={{ marginBottom: '1rem' }}>
+      <h3 style={{ marginBottom: '1rem', textTransform: 'none', letterSpacing: 0, fontSize: '1rem' }}>Add Provider</h3>
+      <div style={{ display: 'grid', gap: '.75rem', maxWidth: 400 }}>
+        <label>
+          <span>Type</span>
+          <select value={form.type} onChange={e => handleTypeChange(e.target.value)}>
+            {TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Label</span>
+          <input value={form.label} onChange={e => set('label', e.target.value)} placeholder="My Provider" />
+        </label>
+        {(isLocal || form.type === 'custom') && (
+          <label>
+            <span>Base URL</span>
+            <input value={form.base_url} onChange={e => set('base_url', e.target.value)} />
+          </label>
+        )}
+        {!isLocal && (
+          <label>
+            <span>API Key</span>
+            <input type="password" value={form.api_key} onChange={e => set('api_key', e.target.value)} placeholder="sk-..." />
+          </label>
+        )}
+        {(form.type === 'custom' || form.type === 'openrouter') && (
+          <label>
+            <span>Model</span>
+            <input value={form.model} onChange={e => set('model', e.target.value)} placeholder="model-id" />
+          </label>
+        )}
+        <div className="row" style={{ marginTop: '.25rem' }}>
+          <button onClick={() => onSave(form)} className="btn btn-primary">Save</button>
+          <button onClick={onCancel} className="btn btn-ghost">Cancel</button>
         </div>
-      ))}
-
-      <h3>Add Provider</h3>
-      <div style={{ display: 'grid', gap: '0.5rem', gridTemplateColumns: '1fr 1fr' }}>
-        <input placeholder="id (unique)" value={draft.id} onChange={(e) => setDraft({ ...draft, id: e.target.value })} />
-        <select value={draft.type} onChange={(e) => setDraft({ ...draft, type: e.target.value })}>
-          {TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-        </select>
-        <input placeholder="label" value={draft.label} onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
-        <input placeholder="base_url (optional)" value={draft.base_url} onChange={(e) => setDraft({ ...draft, base_url: e.target.value })} />
-        <input placeholder="api_key (optional)" value={draft.api_key} onChange={(e) => setDraft({ ...draft, api_key: e.target.value })} />
-        <input placeholder="model" value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} />
       </div>
-      <button onClick={add} style={{ marginTop: '0.5rem' }}>Add</button>
     </div>
   )
 }

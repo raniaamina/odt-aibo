@@ -22,19 +22,33 @@ export default function GlossaryManager({ scope = 'global' }) {
   }
 
   return (
-    <div>
-      <h2>Glossary ({scope})</h2>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '0.5rem', alignItems: 'center' }}>
+    <div className="card">
+      <h2>Glossary <span className="text-muted" style={{ fontWeight: 400 }}>({scope})</span></h2>
+
+      <div className="glossary-grid">
+        <div className="glossary-cell glossary-header">Source</div>
+        <div className="glossary-cell glossary-header">Target</div>
+        <div className="glossary-cell glossary-header"></div>
+
         {entries.map((e, i) => (
           <div key={i} style={{ display: 'contents' }}>
-            <div style={{ padding: '0.4rem', border: '1px solid #eee' }}>{e.source}</div>
-            <div style={{ padding: '0.4rem', border: '1px solid #eee' }}>{e.target}</div>
-            <button onClick={() => remove(i)} style={{ color: '#f44336' }}>×</button>
+            <div className="glossary-cell">{e.source}</div>
+            <div className="glossary-cell">{e.target}</div>
+            <div className="glossary-cell">
+              <button onClick={() => remove(i)} className="btn btn-danger" style={{ padding: '.2rem .5rem' }}>×</button>
+            </div>
           </div>
         ))}
-        <input placeholder="source" value={draft.source} onChange={(e) => setDraft({ ...draft, source: e.target.value })} />
-        <input placeholder="target" value={draft.target} onChange={(e) => setDraft({ ...draft, target: e.target.value })} />
-        <button onClick={add}>Add</button>
+
+        <div className="glossary-cell" style={{ padding: '.4rem' }}>
+          <input placeholder="source term" value={draft.source} onChange={(e) => setDraft({ ...draft, source: e.target.value })} />
+        </div>
+        <div className="glossary-cell" style={{ padding: '.4rem' }}>
+          <input placeholder="target term" value={draft.target} onChange={(e) => setDraft({ ...draft, target: e.target.value })} />
+        </div>
+        <div className="glossary-cell">
+          <button onClick={add} className="btn btn-primary" style={{ padding: '.2rem .75rem' }}>Add</button>
+        </div>
       </div>
     </div>
   )

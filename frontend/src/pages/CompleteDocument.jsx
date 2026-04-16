@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import {
-  startTranslation, completeStart, completePause, completeResume,
+  startTranslation, resetSession, completeStart, completePause, completeResume,
   completeStop, approveSegment, exportTranslated, fetchSettings,
 } from '../api'
 
@@ -14,30 +14,37 @@ export default function CompleteDocument() {
   const [targetLang, setTargetLang] = useState('id')
   const readerRef = useRef(null)
 
-  useEffect(() => {
-    (async () => {
-      const s = await fetchSettings()
-      setSourceLang(s.source_lang || 'en')
-      setTargetLang(s.target_lang || 'id')
-      const ses = await startTranslation(name, {
-        include_headers_footers: s.include_headers_footers,
-        include_footnotes: s.include_footnotes,
-        include_captions: s.include_captions,
-        source_lang: s.source_lang,
-        target_lang: s.target_lang,
-      })
-      setSession(ses)
-    })()
-  }, [name])
+  async function loadSession() {
+    const s = await fetchSettings()
+    setSourceLang(s.source_lang || 'en')
+    setTargetLang(s.target_lang || 'id')
+    const ses = await startTranslation(name, {
+      include_headers_footers: s.include_headers_footers,
+      include_footnotes: s.include_footnotes,
+      include_captions: s.include_captions,
+      source_lang: s.source_lang,
+      target_lang: s.target_lang,
+    })
+    setSession(ses)
+    setStatus('idle')
+  }
 
-  if (!session) return <div style={{ padding: '2rem' }}>Loading...</div>
+  useEffect(() => { loadSession() }, [name])
+
+  async function handleReset() {
+    if (!confirm('Reset session? Semua terjemahan yang belum di-export akan hilang.')) return
+    await resetSession(name)
+    await loadSession()
+  }
+
+  if (!session) return <div className="page"><p className="text-muted">Loading...</p></div>
 
   const segments = session.segments
   const approvedCount = segments.filter((s) => s.approved).length
 
   async function startRun() {
     setStatus('running')
-    const resp = await completeStart(name, 10, '', { source_lang: sourceLang, target_lang: targetLang })
+    const resp = await completeStart(name, 5, '', { source_lang: sourceLang, target_lang: targetLang })
     const reader = resp.body.getReader()
     readerRef.current = reader
     const decoder = new TextDecoder()
@@ -83,55 +90,68 @@ export default function CompleteDocument() {
     alert(`Exported: ${r.filename}`)
   }
 
+  const statusBadge = {
+    idle: <span className="badge badge-gray">idle</span>,
+    running: <span className="badge badge-blue">running</span>,
+    paused: <span className="badge badge-orange">paused</span>,
+    done: <span className="badge badge-green">done</span>,
+    stopped: <span className="badge badge-gray">stopped</span>,
+  }[status]
+
   return (
-    <div style={{ padding: '1rem', maxWidth: 1400, margin: '0 auto' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h1>Complete Document — {name}</h1>
-        <Link to="/">← Back</Link>
+    <div className="page-wide">
+      <div className="row" style={{ justifyContent: 'space-between', marginBottom: '.75rem' }}>
+        <h1 style={{ marginBottom: 0 }}>Complete Document</h1>
+        <Link to="/" className="btn btn-ghost">← Back</Link>
       </div>
+      <p className="text-muted" style={{ marginBottom: '1rem', fontSize: '.8rem', fontFamily: 'monospace' }}>{name}</p>
 
-      <div style={{ display: 'flex', gap: '0.5rem', margin: '1rem 0', alignItems: 'center' }}>
-        <label>From: <input value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} style={{ width: 60 }} /></label>
-        <label>To: <input value={targetLang} onChange={(e) => setTargetLang(e.target.value)} style={{ width: 60 }} /></label>
+      <div className="toolbar">
+        <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
+          From <input value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} className="lang-input" />
+        </label>
+        <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
+          To <input value={targetLang} onChange={(e) => setTargetLang(e.target.value)} className="lang-input" />
+        </label>
 
-        {status === 'idle' && <button onClick={startRun} style={btn('#2196f3')}>Start</button>}
-        {status === 'running' && <button onClick={onPause} style={btn('#ff9800')}>Pause</button>}
-        {status === 'paused' && <button onClick={onResume} style={btn('#2196f3')}>Resume</button>}
-        {(status === 'running' || status === 'paused') && <button onClick={onStop} style={btn('#f44336')}>Stop</button>}
-        <button onClick={onExport} style={btn('#4caf50')}>Export ODT</button>
+        {status === 'idle' && <button onClick={startRun} className="btn btn-primary">Start</button>}
+        {status === 'running' && <button onClick={onPause} className="btn btn-warning">Pause</button>}
+        {status === 'paused' && <button onClick={onResume} className="btn btn-primary">Resume</button>}
+        {(status === 'running' || status === 'paused') && <button onClick={onStop} className="btn btn-danger">Stop</button>}
+        <button onClick={onExport} className="btn btn-success">Export ODT</button>
+        {(status === 'idle' || status === 'done' || status === 'stopped') && (
+          <button onClick={handleReset} className="btn btn-ghost" title="Hapus session dan mulai dari awal">Reset</button>
+        )}
+
+        {statusBadge}
 
         <div style={{ flex: 1 }}>
-          <progress value={approvedCount} max={segments.length} style={{ width: '100%' }} />
-          <span style={{ fontSize: 12, color: '#666' }}>{approvedCount} / {segments.length} — {status}</span>
+          <div className="progress-wrap">
+            <progress value={approvedCount} max={segments.length} />
+            <span className="text-muted" style={{ fontSize: '.75rem' }}>{approvedCount} / {segments.length}</span>
+          </div>
         </div>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+      <div className="segment-grid">
+        <div className="segment-grid-header">Source</div>
+        <div className="segment-grid-header">Translation</div>
         {segments.map((s, idx) => (
           <div key={s.id} style={{ display: 'contents' }}>
-            <div style={{ padding: '0.75rem', border: '1px solid #eee', borderRadius: 4, background: '#fafafa' }}>
-              <div style={{ fontSize: 11, color: '#999' }}>{s.type}</div>
+            <div className="segment-source">
+              <div className="segment-source-type">{s.type}</div>
               <div>{s.source}</div>
             </div>
-            <textarea
-              value={s.translation || ''}
-              onChange={(e) => onEdit(idx, e.target.value)}
-              style={{
-                padding: '0.75rem',
-                border: s.approved ? '1px solid #4caf50' : '1px solid #ddd',
-                borderRadius: 4,
-                resize: 'vertical',
-                minHeight: 60,
-                fontFamily: 'inherit',
-              }}
-            />
+            <div className="segment-translation">
+              <textarea
+                value={s.translation || ''}
+                onChange={(e) => onEdit(idx, e.target.value)}
+                className={s.approved ? 'approved' : ''}
+              />
+            </div>
           </div>
         ))}
       </div>
     </div>
   )
-}
-
-function btn(bg) {
-  return { background: bg, color: 'white', border: 'none', padding: '0.5rem 1rem', borderRadius: 4, cursor: 'pointer' }
 }

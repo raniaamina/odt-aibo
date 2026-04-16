@@ -1,48 +1,106 @@
+"""ODT parser using direct content.xml manipulation via lxml.
+
+Strategy:
+- Extract: traverse content.xml, collect full text of each paragraph/heading.
+- Inject: for each approved segment, replace leaf text nodes in the matching
+  paragraph proportionally, preserving all XML structure (spans, links, images,
+  formatting attributes) exactly.
+
+We never touch element structure, attributes, or non-text nodes.
+"""
+
 from pathlib import Path
-from odf.opendocument import load
-from odf.text import P, H
+import shutil
+import zipfile
+from lxml import etree
 
 
-def _node_text(node) -> str:
-    """Recursively collect text content from a node."""
+# ODT XML namespaces
+NS = {
+    "text":  "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
+    "draw":  "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
+    "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
+    "office":"urn:oasis:names:tc:opendocument:xmlns:office:1.0",
+}
+
+_TEXT_P  = f"{{{NS['text']}}}p"
+_TEXT_H  = f"{{{NS['text']}}}h"
+_DRAW_FRAME   = f"{{{NS['draw']}}}frame"
+_TABLE_CELL   = f"{{{NS['table']}}}table-cell"
+_TEXT_NOTE    = f"{{{NS['text']}}}note"
+_TEXT_NOTEBODY = f"{{{NS['text']}}}note-body"
+
+# Tags whose text content we collect (leaf text containers)
+_TRANSPARENT  = {
+    f"{{{NS['text']}}}span",
+    f"{{{NS['text']}}}a",
+    f"{{{NS['text']}}}p",
+    f"{{{NS['text']}}}h",
+}
+# Tags whose text we skip entirely (don't include in segment text)
+_SKIP_SUBTREE = {
+    f"{{{NS['text']}}}note",
+    f"{{{NS['text']}}}note-body",
+    f"{{{NS['draw']}}}frame",
+}
+
+
+def _collect_text(elem) -> str:
+    """Collect all text content from an element, skipping certain subtrees."""
     parts = []
-    for child in node.childNodes:
-        if child.nodeType == 3:
-            parts.append(child.data)
-        elif hasattr(child, "childNodes"):
-            parts.append(_node_text(child))
+
+    def _walk(e):
+        if e.tag in _SKIP_SUBTREE:
+            return
+        if e.text:
+            parts.append(e.text)
+        for child in e:
+            _walk(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    # Don't add elem.text twice — _walk handles it
+    if elem.text:
+        parts.append(elem.text)
+    for child in elem:
+        _walk(child)
+        if child.tail:
+            parts.append(child.tail)
+
     return "".join(parts)
 
 
-def _set_node_text(node, new_text: str) -> None:
-    """Replace all text content of a node with new_text, keeping styling attrs intact.
-
-    Strategy: wipe all child nodes (text nodes and styled spans), then add a single
-    text node with the new content. This preserves the paragraph/heading node itself
-    and its style-name attribute, but flattens inline runs.
-
-    Note: odfpy's removeChild asserts child is an Element (not Text/Childless), so
-    we directly manipulate the childNodes list to avoid that assertion.
-    """
-    import odf.element as _e
-    children = list(node.childNodes)
-    for child in children:
-        if isinstance(child, _e.Element):
-            node.removeChild(child)
-        else:
-            # Raw text node — bypass removeChild (which fails for non-Element nodes)
-            node.childNodes.remove(child)
-    if new_text:
-        node.addText(new_text)
-
-
-def _is_in_ancestor(node, ancestor_tag_names: set[str]) -> bool:
-    parent = node.parentNode
-    while parent is not None and hasattr(parent, "tagName"):
-        if parent.tagName in ancestor_tag_names:
+def _has_ancestor(elem, root, tags: set) -> bool:
+    """Check if elem has any ancestor with tag in tags, within root."""
+    # Build parent map lazily
+    parent = elem.getparent()
+    while parent is not None and parent is not root:
+        if parent.tag in tags:
             return True
-        parent = parent.parentNode
+        parent = parent.getparent()
     return False
+
+
+def _iter_paragraphs(body_elem):
+    """Yield all text:p and text:h elements in document order."""
+    for elem in body_elem.iter(_TEXT_P, _TEXT_H):
+        yield elem
+
+
+def _load_content_xml(odt_path: Path):
+    """Return (content_xml_bytes, lxml_root)."""
+    with zipfile.ZipFile(odt_path) as z:
+        raw = z.read("content.xml")
+    root = etree.fromstring(raw)
+    return raw, root
+
+
+def _find_body(root):
+    office_body = root.find(f"{{{NS['office']}}}body")
+    if office_body is None:
+        raise ValueError("No office:body in content.xml")
+    office_text = office_body.find(f"{{{NS['office']}}}text")
+    return office_text if office_text is not None else office_body
 
 
 def extract_segments(odt_path: Path, options: dict) -> list[dict]:
@@ -50,36 +108,35 @@ def extract_segments(odt_path: Path, options: dict) -> list[dict]:
 
     options keys (all default False):
       include_headers_footers, include_footnotes, include_captions
-
-    Tables (paragraphs inside table cells) are always included.
     """
-    doc = load(str(odt_path))
+    _, root = _load_content_xml(odt_path)
+    body = _find_body(root)
+
+    include_fn      = options.get("include_footnotes", False)
+    include_caption = options.get("include_captions", False)
+    include_hf      = options.get("include_headers_footers", False)
+
+    _FOOTNOTE_TAGS = {_TEXT_NOTE, _TEXT_NOTEBODY}
+    _CAPTION_TAGS  = {_DRAW_FRAME}
+    _CELL_TAGS     = {_TABLE_CELL}
+
     segments: list[dict] = []
     idx = 0
 
-    include_hf = options.get("include_headers_footers", False)
-    include_fn = options.get("include_footnotes", False)
-    include_caption = options.get("include_captions", False)
-
-    footnote_tags = {"text:note", "text:note-body"}
-    caption_ancestor_tags = {"draw:frame"}
-
-    all_paragraphs = doc.getElementsByType(P) + doc.getElementsByType(H)
-
-    for node in all_paragraphs:
-        text = _node_text(node).strip()
+    for elem in _iter_paragraphs(body):
+        text = _collect_text(elem).strip()
         if not text:
             continue
 
-        in_footnote = _is_in_ancestor(node, footnote_tags)
+        in_footnote = _has_ancestor(elem, root, _FOOTNOTE_TAGS)
         if in_footnote and not include_fn:
             continue
 
-        in_caption = _is_in_ancestor(node, caption_ancestor_tags)
+        in_caption = _has_ancestor(elem, root, _CAPTION_TAGS)
         if in_caption and not include_caption:
             continue
 
-        in_cell = _is_in_ancestor(node, {"table:table-cell"})
+        in_cell = _has_ancestor(elem, root, _CELL_TAGS)
 
         if in_footnote:
             seg_type = "footnote"
@@ -99,48 +156,205 @@ def extract_segments(odt_path: Path, options: dict) -> list[dict]:
         })
         idx += 1
 
+    # Header / footer paragraphs (from master styles)
     if include_hf:
-        from odf.style import Header, Footer
-        for hf_type, tag in (("header", Header), ("footer", Footer)):
-            for node in doc.getElementsByType(tag):
-                for p in node.getElementsByType(P):
-                    text = _node_text(p).strip()
-                    if not text:
-                        continue
-                    segments.append({
-                        "id": f"p_{idx}",
-                        "type": hf_type,
-                        "source": text,
-                        "translation": None,
-                        "approved": False,
-                    })
-                    idx += 1
+        _MASTER = f"{{{NS['office']}}}master-styles"
+        _HF_TAGS = {
+            f"{{{NS['text']}}}header",
+            f"{{{NS['text']}}}footer",
+        }
+        styles_root = root
+        for hf_elem in styles_root.iter(*_HF_TAGS):
+            hf_type = "header" if "header" in hf_elem.tag else "footer"
+            for p in hf_elem.iter(_TEXT_P):
+                text = _collect_text(p).strip()
+                if not text:
+                    continue
+                segments.append({
+                    "id": f"p_{idx}",
+                    "type": hf_type,
+                    "source": text,
+                    "translation": None,
+                    "approved": False,
+                })
+                idx += 1
 
     return segments
 
 
 def inject_translations(odt_path: Path, segments: list[dict], out_path: Path) -> None:
-    """Inject translations back into ODT and save to out_path.
+    """Inject translations into ODT, preserving all XML structure and formatting.
 
-    Matches segments by order (same traversal as extract_segments).
-    Only segments with approved=True and non-empty translation are applied.
+    For each approved segment, we replace the text content of the matching
+    paragraph's leaf text nodes proportionally — keeping all element structure,
+    attributes, inline spans, links, images, etc. intact.
     """
-    doc = load(str(odt_path))
-    all_paragraphs = doc.getElementsByType(P) + doc.getElementsByType(H)
+    id_to_translation: dict[str, str] = {
+        s["id"]: s["translation"]
+        for s in segments
+        if s.get("approved") and s.get("translation")
+    }
 
-    id_to_translation: dict[str, str] = {}
-    for s in segments:
-        if s.get("approved") and s.get("translation"):
-            id_to_translation[s["id"]] = s["translation"]
+    if not id_to_translation:
+        shutil.copy2(odt_path, out_path)
+        return
+
+    # Infer filter options from segment types present
+    has_footnote = any(s.get("type") == "footnote" for s in segments)
+    has_caption  = any(s.get("type") == "caption"  for s in segments)
+
+    _FOOTNOTE_TAGS = {_TEXT_NOTE, _TEXT_NOTEBODY}
+    _CAPTION_TAGS  = {_DRAW_FRAME}
+
+    _, root = _load_content_xml(odt_path)
+    body = _find_body(root)
 
     idx = 0
-    for node in all_paragraphs:
-        text = _node_text(node).strip()
+    for elem in _iter_paragraphs(body):
+        text = _collect_text(elem).strip()
         if not text:
             continue
+
+        in_footnote = _has_ancestor(elem, root, _FOOTNOTE_TAGS)
+        if in_footnote and not has_footnote:
+            continue
+
+        in_caption = _has_ancestor(elem, root, _CAPTION_TAGS)
+        if in_caption and not has_caption:
+            continue
+
         seg_id = f"p_{idx}"
         idx += 1
-        if seg_id in id_to_translation:
-            _set_node_text(node, id_to_translation[seg_id])
 
-    doc.save(str(out_path))
+        if seg_id not in id_to_translation:
+            continue
+
+        new_text = id_to_translation[seg_id]
+        _inject_text(elem, new_text)
+
+    # Write modified content.xml back into a copy of the ODT zip
+    new_xml = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    _repack_odt(odt_path, out_path, {"content.xml": new_xml})
+
+
+def _collect_leaf_runs(elem) -> list:
+    """Collect all text slot positions in document order.
+
+    Each slot is {"elem": lxml_element, "attr": "text"|"tail"}.
+    We include ALL slots (even empty/whitespace-only) so the structure
+    is fully represented and we can zero out leftover slots.
+
+    Stops descending into _SKIP_SUBTREE tags.
+    The root elem's own .text is slot 0.
+    """
+    runs = []
+
+    def _walk(e, is_root=False):
+        if not is_root and e.tag in _SKIP_SUBTREE:
+            # Still record the tail (it belongs to parent context)
+            return
+        if is_root or e.tag not in _SKIP_SUBTREE:
+            runs.append({"elem": e, "attr": "text"})
+        for child in e:
+            _walk(child)
+            runs.append({"elem": child, "attr": "tail"})
+
+    _walk(elem, is_root=True)
+    return runs
+
+
+def _inject_text(elem, new_text: str) -> None:
+    """Replace the visible text of a paragraph with new_text.
+
+    Strategy: collect all leaf text slots in order, concatenate their
+    current values to get the original text, then re-distribute the new
+    text word-by-word into the same slots proportionally.
+
+    This preserves all element structure (spans, links, soft-page-break, etc.)
+    while replacing only text content.
+    """
+    runs = _collect_leaf_runs(elem)
+    if not runs:
+        elem.text = new_text
+        return
+
+    # Get current values (None → "")
+    orig_vals = [getattr(r["elem"], r["attr"]) or "" for r in runs]
+    orig_total = sum(len(v) for v in orig_vals)
+
+    if orig_total == 0:
+        # No existing text — put everything in the root's .text slot
+        elem.text = new_text
+        return
+
+    if len(runs) == 1:
+        setattr(runs[0]["elem"], runs[0]["attr"], new_text)
+        return
+
+    # Split new_text into tokens (words + spaces) to distribute cleanly
+    tokens = _tokenize(new_text)
+    total_tokens = len(tokens)
+
+    # Assign each run a token quota proportional to its original char share
+    quotas = []
+    for v in orig_vals:
+        share = len(v) / orig_total
+        quotas.append(max(0, round(share * total_tokens)))
+
+    # Fix rounding so sum(quotas) == total_tokens
+    diff = total_tokens - sum(quotas)
+    if diff > 0:
+        quotas[-1] += diff
+    elif diff < 0:
+        for i in range(len(quotas) - 1, -1, -1):
+            reduce = min(-diff, quotas[i])
+            quotas[i] -= reduce
+            diff += reduce
+            if diff == 0:
+                break
+
+    # Assign tokens to slots
+    token_pos = 0
+    for i, r in enumerate(runs):
+        chunk_tokens = tokens[token_pos:token_pos + quotas[i]]
+        setattr(r["elem"], r["attr"], "".join(chunk_tokens))
+        token_pos += quotas[i]
+
+
+def _tokenize(text: str) -> list[str]:
+    """Split text into alternating word/space tokens, preserving spaces."""
+    import re
+    # Split on whitespace boundaries, keeping the separators
+    parts = re.split(r'(\s+)', text)
+    return [p for p in parts if p]  # remove empty strings
+
+
+def _repack_odt(src_path: Path, dst_path: Path, replacements: dict[str, bytes]) -> None:
+    """Copy src ODT zip to dst, replacing specified files."""
+    shutil.copy2(src_path, dst_path)
+    with zipfile.ZipFile(dst_path, "a") as zout:
+        for name, data in replacements.items():
+            # ZipFile "a" mode will append; we need to replace.
+            # Workaround: write to a temp then repack.
+            pass
+
+    # Proper repack: read all, write new
+    import tempfile, os
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".odt") as tmp:
+        tmp_path = tmp.name
+
+    try:
+        with zipfile.ZipFile(src_path, "r") as zin, \
+             zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                if item.filename in replacements:
+                    zout.writestr(item, replacements[item.filename])
+                else:
+                    zout.writestr(item, zin.read(item.filename))
+        shutil.move(tmp_path, dst_path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise

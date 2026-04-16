@@ -223,7 +223,10 @@ async def complete_start(req: CompleteRequest):
         total = len(segments)
         yield f"data: {json.dumps({'total': total})}\n\n"
 
-        pending_idx = [i for i, s in enumerate(segments) if not s.get("approved")]
+        def _needs_translation(s):
+            return not s.get("approved") or not s.get("translation", "").strip()
+
+        pending_idx = [i for i, s in enumerate(segments) if _needs_translation(s)]
         batch_size = max(1, req.batch_size)
 
         i = 0
@@ -247,6 +250,7 @@ async def complete_start(req: CompleteRequest):
                 for k, t in zip(batch_slice, translations):
                     segments[k]["translation"] = t
                     segments[k]["approved"] = True
+                    segments[k].pop("error", None)
                 save_session(safe_name, session)
                 for k in batch_slice:
                     yield f"data: {json.dumps({'index': k, 'segment': segments[k]})}\n\n"
@@ -258,6 +262,23 @@ async def complete_start(req: CompleteRequest):
 
             i += batch_size
 
+        # Retry pass: translate any segments that ended up with empty translation
+        # (can happen when AI returns fewer items than expected and we padded with "")
+        empty_idx = [i for i, s in enumerate(segments) if not s.get("translation", "").strip()]
+        for k in empty_idx:
+            if _stop_flags.get(safe_name):
+                break
+            try:
+                raw = await provider.translate(system_prompt, build_user_message(segments[k]["source"]), model)
+                segments[k]["translation"] = raw.strip()
+                segments[k]["approved"] = True
+                segments[k].pop("error", None)
+                save_session(safe_name, session)
+                yield f"data: {json.dumps({'index': k, 'segment': segments[k]})}\n\n"
+            except Exception as e:
+                segments[k]["error"] = str(e)
+                save_session(safe_name, session)
+
         yield f"data: {json.dumps({'done': True, 'total': total})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
@@ -266,7 +287,7 @@ async def complete_start(req: CompleteRequest):
 def _parse_json_array(raw: str, expected: int) -> list[str]:
     text = raw.strip()
     if text.startswith("```"):
-        text = text.strip("`")
+        text = text.split("```")[1]
         if text.startswith("json"):
             text = text[4:]
         text = text.strip()
@@ -280,9 +301,13 @@ def _parse_json_array(raw: str, expected: int) -> list[str]:
         arr = json.loads(text[start:end + 1])
     if not isinstance(arr, list):
         raise ValueError("Expected JSON array")
-    if len(arr) != expected:
-        raise ValueError(f"Expected {expected} translations, got {len(arr)}")
-    return [str(x) for x in arr]
+    # Pad or trim to match expected count rather than hard-failing
+    result = [str(x) for x in arr]
+    if len(result) < expected:
+        result.extend([""] * (expected - len(result)))
+    elif len(result) > expected:
+        result = result[:expected]
+    return result
 
 
 @router.post("/export")

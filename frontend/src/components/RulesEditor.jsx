@@ -14,11 +14,18 @@ export default function RulesEditor({ scope = 'global' }) {
   }
 
   return (
-    <div>
-      <h2>Rules ({scope})</h2>
-      <textarea value={content} onChange={(e) => setContent(e.target.value)} style={{ width: '100%', minHeight: 200, fontFamily: 'monospace', padding: '0.5rem' }} />
-      <button onClick={save}>Save</button>
-      {saved && <span style={{ color: '#4caf50', marginLeft: '0.5rem' }}>Saved</span>}
+    <div className="card">
+      <h2>Translation Rules <span className="text-muted" style={{ fontWeight: 400 }}>({scope})</span></h2>
+      <p className="text-muted" style={{ fontSize: '.8rem', marginBottom: '.75rem' }}>Markdown-formatted rules passed to the AI in every translation prompt.</p>
+      <textarea
+        value={content}
+        onChange={(e) => setContent(e.target.value)}
+        style={{ minHeight: 180, fontFamily: 'monospace', fontSize: '.85rem', marginBottom: '.75rem' }}
+      />
+      <div className="row">
+        <button onClick={save} className="btn btn-primary">Save Rules</button>
+        {saved && <span className="text-success">✓ Saved</span>}
+      </div>
     </div>
   )
 }
