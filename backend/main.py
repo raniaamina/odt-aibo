@@ -6,6 +6,7 @@ from backend.routers import files as files_router
 from backend.routers import providers as providers_router
 from backend.routers import glossary as glossary_router
 from backend.routers import rules as rules_router
+from backend.routers import translation as translation_router
 
 app = FastAPI(title="odt-aibo", version="0.1.0")
 
@@ -20,6 +21,7 @@ app.include_router(files_router.router)
 app.include_router(providers_router.router)
 app.include_router(glossary_router.router)
 app.include_router(rules_router.router)
+app.include_router(translation_router.router)
 
 
 class SettingsUpdate(BaseModel):
