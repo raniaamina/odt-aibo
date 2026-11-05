@@ -3,7 +3,11 @@ __pycache__/
 *.pyc
 node_modules/
 dist/
+build/
+*.spec
 .env
 ~/.odt-aibo/
 *.egg-info/
 .pytest_cache/
+*.zip
+build_binary.sh

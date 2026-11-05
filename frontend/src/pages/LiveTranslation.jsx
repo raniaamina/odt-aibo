@@ -12,6 +12,7 @@ export default function LiveTranslation() {
   const [sourceLang, setSourceLang] = useState('en')
   const [targetLang, setTargetLang] = useState('id')
   const [showDoc, setShowDoc] = useState(true)
+  const [isFuzzy, setIsFuzzy] = useState(false)
 
   const segmentsRef = useRef([])
   const sourceLangRef = useRef('en')
@@ -53,6 +54,7 @@ export default function LiveTranslation() {
   function goToSegment(segs, idx, sl, tl) {
     const seg = segs[idx]
     if (!seg) return
+    setIsFuzzy(!!seg.fuzzy)
     if (seg.approved) {
       setDraft(seg.translation || '')
     } else if (seg.translation) {
@@ -95,13 +97,14 @@ export default function LiveTranslation() {
     if (!draft.trim()) return
     const segs = segmentsRef.current
     const seg = segs[activeIdx]
-    await approveSegment(name, seg.id, draft)
+    await approveSegment(name, seg.id, draft, isFuzzy)
     const updated = segs.map((s, i) =>
-      i === activeIdx ? { ...s, translation: draft, approved: true } : s
+      i === activeIdx ? { ...s, translation: draft, approved: true, fuzzy: isFuzzy } : s
     )
     segmentsRef.current = updated
     setSession((prev) => ({ ...prev, segments: updated }))
     setDraft('')
+    setIsFuzzy(false)
     const nextIdx = updated.findIndex((x, i) => i > activeIdx && !x.approved)
     if (nextIdx >= 0) {
       setActiveIdx(nextIdx)
@@ -121,6 +124,7 @@ export default function LiveTranslation() {
   function handleJumpTo(idx) {
     const segs = segmentsRef.current
     setActiveIdx(idx)
+    setIsFuzzy(!!segs[idx]?.fuzzy)
     setDraft(segs[idx]?.translation || '')
     // Don't auto-stream when user clicks; let them decide with Re-translate
     if (!segs[idx]?.approved && !segs[idx]?.translation) {
@@ -223,17 +227,59 @@ export default function LiveTranslation() {
               <h3 style={{ marginBottom: '.4rem', textTransform: 'none', letterSpacing: 0, fontSize: '.85rem', color: 'var(--text-muted)' }}>SOURCE</h3>
               <div className="source-box" style={{ marginBottom: '1rem' }}>{active.source}</div>
 
-              <h3 style={{ marginBottom: '.4rem', textTransform: 'none', letterSpacing: 0, fontSize: '.85rem', color: 'var(--text-muted)' }}>TRANSLATION</h3>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '.4rem' }}>
+                <h3 style={{ margin: 0, textTransform: 'none', letterSpacing: 0, fontSize: '.85rem', color: 'var(--text-muted)' }}>TRANSLATION</h3>
+                <label
+                  className="checkbox-label"
+                  style={{
+                    display: 'inline-flex',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: '.45rem',
+                    cursor: 'pointer',
+                    fontSize: '.8rem',
+                    userSelect: 'none',
+                    fontWeight: 500,
+                    color: isFuzzy ? '#b45309' : 'var(--text-muted)',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isFuzzy}
+                    onChange={(e) => setIsFuzzy(e.target.checked)}
+                    style={{
+                      cursor: 'pointer',
+                      width: '15px',
+                      height: '15px',
+                      margin: 0,
+                      accentColor: '#eab308',
+                    }}
+                  />
+                  <span style={{ color: isFuzzy ? '#b45309' : 'var(--text-muted)', fontSize: '.8rem' }}>Mark as fuzzy</span>
+                </label>
+              </div>
               <textarea
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                style={{ minHeight: 140, marginBottom: '.6rem', borderColor: active.approved ? '#86efac' : undefined }}
+                style={{
+                  minHeight: 140,
+                  marginBottom: '.6rem',
+                  borderColor: isFuzzy ? '#facc15' : (active.approved ? (active.fuzzy ? '#facc15' : '#86efac') : undefined),
+                  backgroundColor: isFuzzy ? '#fefce8' : undefined,
+                }}
               />
               <div className="row">
                 <button onClick={handleRetranslate} disabled={streaming} className="btn btn-primary">
                   {streaming ? 'Translating…' : 'Re-translate'}
                 </button>
-                <button onClick={handleApprove} disabled={streaming || !draft.trim()} className="btn btn-success">Approve</button>
+                <button
+                  onClick={handleApprove}
+                  disabled={streaming || !draft.trim()}
+                  className={`btn ${isFuzzy ? 'btn-warning' : 'btn-success'}`}
+                  style={isFuzzy ? { background: '#eab308', borderColor: '#ca8a04', color: '#713f12', fontWeight: 600 } : undefined}
+                >
+                  {isFuzzy ? 'Set as Fuzzy' : 'Approve'}
+                </button>
                 <button onClick={handleSkip} disabled={streaming} className="btn btn-ghost">Skip</button>
               </div>
             </div>
@@ -247,8 +293,18 @@ export default function LiveTranslation() {
 function DocRow({ seg, idx, active, rowRef, onClick }) {
   let bg = 'transparent'
   let borderLeft = '3px solid transparent'
-  if (active) { bg = '#eff6ff'; borderLeft = '3px solid var(--blue)' }
-  else if (seg.approved) { bg = '#f0fdf4'; borderLeft = '3px solid #86efac' }
+  if (active) {
+    bg = '#eff6ff'
+    borderLeft = '3px solid var(--blue)'
+  } else if (seg.approved) {
+    if (seg.fuzzy) {
+      bg = '#fefce8'
+      borderLeft = '3px solid #facc15'
+    } else {
+      bg = '#f0fdf4'
+      borderLeft = '3px solid #86efac'
+    }
+  }
 
   return (
     <div
@@ -262,13 +318,29 @@ function DocRow({ seg, idx, active, rowRef, onClick }) {
         borderBottom: '1px solid var(--border)',
         transition: 'background .1s',
       }}
-      onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = '#f1f5f9' }}
+      onMouseEnter={(e) => { if (!active) e.currentTarget.style.background = seg.fuzzy ? '#fef9c3' : '#f1f5f9' }}
       onMouseLeave={(e) => { e.currentTarget.style.background = bg }}
     >
       <div style={{ display: 'flex', gap: '.4rem', alignItems: 'baseline', marginBottom: '.15rem' }}>
         <span style={{ fontSize: '.65rem', color: 'var(--text-muted)', minWidth: 20, textAlign: 'right' }}>#{idx + 1}</span>
         <span style={{ fontSize: '.65rem', color: 'var(--text-muted)' }}>{seg.type}</span>
-        {seg.approved && <span style={{ fontSize: '.6rem', color: '#16a34a', marginLeft: 'auto' }}>✓</span>}
+        {seg.approved && (
+          <span style={{ fontSize: '.65rem', marginLeft: 'auto', display: 'flex', gap: '.3rem', alignItems: 'center' }}>
+            {seg.fuzzy && (
+              <span style={{
+                background: '#fef08a',
+                color: '#854d0e',
+                padding: '0 4px',
+                borderRadius: '3px',
+                fontSize: '.62rem',
+                fontWeight: 600,
+              }}>
+                fuzzy
+              </span>
+            )}
+            <span style={{ color: seg.fuzzy ? '#ca8a04' : '#16a34a' }}>✓</span>
+          </span>
+        )}
       </div>
       <div style={{
         fontSize: '.8rem',
@@ -284,7 +356,7 @@ function DocRow({ seg, idx, active, rowRef, onClick }) {
       {seg.approved && seg.translation && (
         <div style={{
           fontSize: '.75rem',
-          color: '#15803d',
+          color: seg.fuzzy ? '#854d0e' : '#15803d',
           lineHeight: 1.4,
           marginTop: '.2rem',
           display: '-webkit-box',

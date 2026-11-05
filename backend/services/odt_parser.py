@@ -17,10 +17,12 @@ from lxml import etree
 
 # ODT XML namespaces
 NS = {
-    "text":  "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
-    "draw":  "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
-    "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
-    "office":"urn:oasis:names:tc:opendocument:xmlns:office:1.0",
+    "text":   "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
+    "draw":   "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
+    "table":  "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
+    "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
+    "style":  "urn:oasis:names:tc:opendocument:xmlns:style:1.0",
+    "fo":     "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
 }
 
 _TEXT_P  = f"{{{NS['text']}}}p"
@@ -153,6 +155,7 @@ def extract_segments(odt_path: Path, options: dict) -> list[dict]:
             "source": text,
             "translation": None,
             "approved": False,
+            "fuzzy": False,
         })
         idx += 1
 
@@ -176,6 +179,7 @@ def extract_segments(odt_path: Path, options: dict) -> list[dict]:
                     "source": text,
                     "translation": None,
                     "approved": False,
+                    "fuzzy": False,
                 })
                 idx += 1
 
@@ -188,26 +192,31 @@ def inject_translations(odt_path: Path, segments: list[dict], out_path: Path) ->
     For each approved segment, we replace the text content of the matching
     paragraph's leaf text nodes proportionally — keeping all element structure,
     attributes, inline spans, links, images, etc. intact.
+    If a segment is marked fuzzy, it is highlighted with a yellow stabilo background.
     """
-    id_to_translation: dict[str, str] = {
-        s["id"]: s["translation"]
+    id_to_segment: dict[str, dict] = {
+        s["id"]: s
         for s in segments
         if s.get("approved") and s.get("translation")
     }
 
-    if not id_to_translation:
+    if not id_to_segment:
         shutil.copy2(odt_path, out_path)
         return
 
     # Infer filter options from segment types present
     has_footnote = any(s.get("type") == "footnote" for s in segments)
     has_caption  = any(s.get("type") == "caption"  for s in segments)
+    has_fuzzy    = any(s.get("fuzzy") for s in id_to_segment.values())
 
     _FOOTNOTE_TAGS = {_TEXT_NOTE, _TEXT_NOTEBODY}
     _CAPTION_TAGS  = {_DRAW_FRAME}
 
     _, root = _load_content_xml(odt_path)
     body = _find_body(root)
+
+    if has_fuzzy:
+        _ensure_fuzzy_style(root)
 
     idx = 0
     for elem in _iter_paragraphs(body):
@@ -226,15 +235,51 @@ def inject_translations(odt_path: Path, segments: list[dict], out_path: Path) ->
         seg_id = f"p_{idx}"
         idx += 1
 
-        if seg_id not in id_to_translation:
+        if seg_id not in id_to_segment:
             continue
 
-        new_text = id_to_translation[seg_id]
+        seg = id_to_segment[seg_id]
+        new_text = seg["translation"]
         _inject_text(elem, new_text)
+
+        if seg.get("fuzzy"):
+            _apply_fuzzy_highlight(elem)
 
     # Write modified content.xml back into a copy of the ODT zip
     new_xml = etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
     _repack_odt(odt_path, out_path, {"content.xml": new_xml})
+
+
+def _ensure_fuzzy_style(root) -> None:
+    """Ensure FuzzyHighlight character style exists in automatic-styles with yellow background."""
+    auto_styles = root.find(f"{{{NS['office']}}}automatic-styles")
+    if auto_styles is None:
+        auto_styles = etree.Element(f"{{{NS['office']}}}automatic-styles")
+        root.insert(0, auto_styles)
+    for s in auto_styles.iter(f"{{{NS['style']}}}style"):
+        if s.get(f"{{{NS['style']}}}name") == "FuzzyHighlight":
+            return
+    style_elem = etree.SubElement(auto_styles, f"{{{NS['style']}}}style", {
+        f"{{{NS['style']}}}name": "FuzzyHighlight",
+        f"{{{NS['style']}}}family": "text",
+    })
+    etree.SubElement(style_elem, f"{{{NS['style']}}}text-properties", {
+        f"{{{NS['fo']}}}background-color": "#ffff00",
+    })
+
+
+def _apply_fuzzy_highlight(elem) -> None:
+    """Wrap paragraph text and inline elements in a text:span with FuzzyHighlight style."""
+    if len(elem) == 1 and elem[0].get(f"{{{NS['text']}}}style-name") == "FuzzyHighlight":
+        return
+    span = etree.Element(f"{{{NS['text']}}}span", {
+        f"{{{NS['text']}}}style-name": "FuzzyHighlight",
+    })
+    span.text = elem.text
+    elem.text = None
+    for child in list(elem):
+        span.append(child)
+    elem.append(span)
 
 
 def _collect_leaf_runs(elem) -> list:

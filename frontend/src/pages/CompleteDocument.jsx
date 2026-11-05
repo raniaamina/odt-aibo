@@ -82,7 +82,7 @@ export default function CompleteDocument() {
       ...prev,
       segments: prev.segments.map((s, i) => i === idx ? { ...s, translation: newText, approved: true } : s),
     }))
-    approveSegment(name, segments[idx].id, newText)
+    approveSegment(name, segments[idx].id, newText, !!segments[idx].fuzzy)
   }
 
   async function onExport() {

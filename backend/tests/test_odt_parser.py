@@ -33,8 +33,10 @@ def test_extract_segments_have_required_fields(simple_odt):
         assert "source" in s
         assert "translation" in s
         assert "approved" in s
+        assert "fuzzy" in s
         assert s["translation"] is None
         assert s["approved"] is False
+        assert s["fuzzy"] is False
 
 
 def test_extract_skips_empty_paragraphs(tmp_path):

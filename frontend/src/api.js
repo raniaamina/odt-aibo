@@ -119,11 +119,11 @@ export async function resetSession(filename) {
   return r.json()
 }
 
-export async function approveSegment(filename, segment_id, translation) {
+export async function approveSegment(filename, segment_id, translation, fuzzy = false) {
   const r = await fetch(`${BASE}/translate/approve`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ filename, segment_id, translation }),
+    body: JSON.stringify({ filename, segment_id, translation, fuzzy }),
   })
   return r.json()
 }

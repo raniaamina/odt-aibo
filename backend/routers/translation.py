@@ -56,6 +56,7 @@ class ApproveRequest(BaseModel):
     filename: str
     segment_id: str
     translation: str
+    fuzzy: bool = False
 
 
 class LiveRequest(BaseModel):
@@ -170,12 +171,13 @@ def approve(req: ApproveRequest):
         if s["id"] == req.segment_id:
             s["translation"] = req.translation
             s["approved"] = True
+            s["fuzzy"] = req.fuzzy
             found = True
             break
     if not found:
         raise HTTPException(404, "Segment not found")
     save_session(safe_name, session)
-    return {"approved": req.segment_id}
+    return {"approved": req.segment_id, "fuzzy": req.fuzzy}
 
 
 @router.post("/complete/pause/{filename}")

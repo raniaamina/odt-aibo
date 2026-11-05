@@ -15,13 +15,33 @@ venv/bin/pip install -r requirements.txt
 cd frontend && npm install && cd ..
 ```
 
-## Run
+## Run (Development)
 
 ```bash
 ./start.sh
 ```
 
 Open http://localhost:5173
+
+## Build Single Binary
+
+Build a standalone executable containing backend, frontend, and Python runtime:
+
+```bash
+./build_binary.sh
+```
+
+The resulting executable will be created at `./dist/odt-aibo`.
+
+To run the standalone binary:
+```bash
+./dist/odt-aibo
+```
+Options:
+- `--host`: Host to bind (default: `127.0.0.1`)
+- `--port`: Port to bind (default: `5173`)
+- `--no-browser`: Do not automatically open the web browser
+
 
 ## Configuration
 
