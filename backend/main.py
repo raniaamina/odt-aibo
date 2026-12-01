@@ -40,6 +40,7 @@ class SettingsUpdate(BaseModel):
     include_headers_footers: bool = False
     include_footnotes: bool = False
     include_captions: bool = False
+    preview_engine: str = "html"
 
 
 @app.get("/health")

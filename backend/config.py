@@ -13,6 +13,7 @@ _DEFAULTS = {
     "include_headers_footers": False,
     "include_footnotes": False,
     "include_captions": False,
+    "preview_engine": "html",
 }
 
 

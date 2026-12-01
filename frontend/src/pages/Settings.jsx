@@ -21,7 +21,7 @@ export default function Settings() {
   const [showForm, setShowForm] = useState(false)
   const [modelMap, setModelMap] = useState({})
   const [loadingModels, setLoadingModels] = useState({})
-  const [general, setGeneral] = useState({ source_lang: 'en', target_lang: 'id', tone: 'formal', include_headers_footers: false, include_footnotes: false, include_captions: false })
+  const [general, setGeneral] = useState({ source_lang: 'en', target_lang: 'id', tone: 'formal', include_headers_footers: false, include_footnotes: false, include_captions: false, preview_engine: 'html' })
   const [generalSaved, setGeneralSaved] = useState(false)
 
   const { data: providers = [] } = useQuery({ queryKey: ['providers'], queryFn: fetchProviders })
@@ -67,6 +67,7 @@ export default function Settings() {
       include_headers_footers: general.include_headers_footers,
       include_footnotes: general.include_footnotes,
       include_captions: general.include_captions,
+      preview_engine: general.preview_engine || 'html',
     })
     qc.invalidateQueries({ queryKey: ['settings'] })
     setGeneralSaved(true)
@@ -209,6 +210,22 @@ export default function Settings() {
               <input type="checkbox" checked={!!general.include_captions} onChange={e => setGeneral(p => ({ ...p, include_captions: e.target.checked }))} />
               Include Image Captions
             </label>
+          </div>
+
+          <h3 style={{ marginBottom: '.5rem' }}>ODT Preview Engine</h3>
+          <div style={{ display: 'grid', gap: '.45rem', marginBottom: '1.1rem' }}>
+            <label>
+              <select
+                value={general.preview_engine || 'html'}
+                onChange={e => setGeneral(p => ({ ...p, preview_engine: e.target.value }))}
+              >
+                <option value="html">Native HTML / Python (Instan + Sorot Segmen)</option>
+                <option value="libreoffice">LibreOffice PDF (1:1 Akurat Sesuai Writer)</option>
+              </select>
+            </label>
+            <span className="text-muted" style={{ fontSize: '.76rem' }}>
+              Native HTML cepat &amp; menyorot segmen aktif; LibreOffice PDF menampilkan tata letak, halaman, dan titik Daftar Isi 1:1 persis LibreOffice Writer.
+            </span>
           </div>
 
           <div className="row">

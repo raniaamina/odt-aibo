@@ -1,10 +1,41 @@
 import { useState, useEffect, useRef } from 'react'
-import { useParams, Link } from 'react-router-dom'
-import { startTranslation, liveStream, approveSegment, exportTranslated, fetchSettings } from '../api'
+import { useParams, Link, useSearchParams } from 'react-router-dom'
+import { startTranslation, liveStream, approveSegment, exportTranslated, fetchSettings, downloadUrl, previewPdfUrl } from '../api'
+
+function cleanDraft(text) {
+  if (!text) return ''
+  let s = text.trim()
+  if ((s.startsWith('{') && s.endsWith('}')) || (s.startsWith('```') && s.includes('{'))) {
+    try {
+      const unquoted = s.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim()
+      let parsed = null
+      try {
+        parsed = JSON.parse(unquoted)
+      } catch {
+        const jsonStyle = unquoted
+          .replace(/'/g, '"')
+          .replace(/\bTrue\b/g, 'true')
+          .replace(/\bFalse\b/g, 'false')
+          .replace(/\bNone\b/g, 'null')
+        parsed = JSON.parse(jsonStyle)
+      }
+      if (parsed && typeof parsed === 'object') {
+        const val = parsed.content || parsed.text || parsed.translation || parsed.translated || parsed.value || parsed.result
+        if (typeof val === 'string' && val.trim()) return val.trim()
+      }
+    } catch {
+      // not a dict wrapper, leave as-is
+    }
+  }
+  return text
+}
 
 export default function LiveTranslation() {
   const { filename } = useParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const name = decodeURIComponent(filename)
+  const isReviewParam = searchParams.get('review') === 'true' || searchParams.get('mode') === 'review'
+  const [reviewMode, setReviewMode] = useState(isReviewParam)
   const [session, setSession] = useState(null)
   const [activeIdx, setActiveIdx] = useState(0)
   const [draft, setDraft] = useState('')
@@ -12,13 +43,95 @@ export default function LiveTranslation() {
   const [sourceLang, setSourceLang] = useState('en')
   const [targetLang, setTargetLang] = useState('id')
   const [showDoc, setShowDoc] = useState(true)
+  const [showPreview, setShowPreview] = useState(() => localStorage.getItem('odt_live_show_preview') === 'true')
+  const [previewMode, setPreviewMode] = useState(() => localStorage.getItem('odt_live_preview_mode') || 'diff') // translated | source | diff
+  const [previewEngine, setPreviewEngine] = useState('html') // html | libreoffice
+  const [previewSyncing, setPreviewSyncing] = useState(false)
   const [isFuzzy, setIsFuzzy] = useState(false)
+  const previewSeqRef = useRef(0)
+  const refreshTimerRef = useRef(null)
+
+  function togglePreview() {
+    setShowPreview((v) => {
+      const next = !v
+      localStorage.setItem('odt_live_show_preview', String(next))
+      return next
+    })
+  }
+
+  function changePreviewMode(mode) {
+    setPreviewMode(mode)
+    localStorage.setItem('odt_live_preview_mode', mode)
+  }
+
+  function triggerSeamlessRefresh(immediate = false, engineOverride = null) {
+    if (!showPreview) return
+    if (refreshTimerRef.current) {
+      clearTimeout(refreshTimerRef.current)
+      refreshTimerRef.current = null
+    }
+    const eng = engineOverride || previewEngine
+    const delay = immediate ? 0 : (eng === 'libreoffice' ? 900 : 80)
+    setPreviewSyncing(true)
+    refreshTimerRef.current = setTimeout(() => {
+      previewSeqRef.current += 1
+      try {
+        translatedIframeRef.current?.contentWindow?.postMessage(
+          { type: 'refreshContent', version: previewSeqRef.current },
+          '*',
+        )
+      } catch {
+        setPreviewSyncing(false)
+      }
+    }, delay)
+  }
 
   const segmentsRef = useRef([])
   const sourceLangRef = useRef('en')
   const targetLangRef = useRef('id')
   const nameRef = useRef(name)
   const activeRowRef = useRef(null)
+  const reviewModeRef = useRef(isReviewParam)
+  const sourceIframeRef = useRef(null)
+  const translatedIframeRef = useRef(null)
+
+  function syncPreviewHighlight(idx = activeIdx) {
+    const segs = session?.segments || segmentsRef.current
+    const seg = segs?.[idx]
+    if (!seg) return
+    const msg = {
+      type: 'highlightSegment',
+      segId: seg.id,
+      source: seg.source || '',
+      translation: (seg.approved && seg.translation) ? seg.translation : (seg.source || ''),
+      ratio: segs.length > 0 ? idx / segs.length : 0,
+    }
+    try {
+      sourceIframeRef.current?.contentWindow?.postMessage(msg, '*')
+    } catch {}
+    try {
+      translatedIframeRef.current?.contentWindow?.postMessage(msg, '*')
+    } catch {}
+  }
+
+  useEffect(() => {
+    if (!showPreview || !session?.segments?.[activeIdx]) return
+    syncPreviewHighlight(activeIdx)
+  }, [activeIdx, showPreview, previewMode, previewEngine, session])
+
+  function toggleReviewMode(val) {
+    setReviewMode(val)
+    reviewModeRef.current = val
+    if (val) {
+      setSearchParams({ review: 'true' }, { replace: true })
+    } else {
+      setSearchParams({}, { replace: true })
+      const seg = segmentsRef.current[activeIdx]
+      if (seg && !seg.approved && !draft.trim()) {
+        streamSegment(segmentsRef.current, activeIdx)
+      }
+    }
+  }
 
   useEffect(() => {
     (async () => {
@@ -27,6 +140,7 @@ export default function LiveTranslation() {
       const tl = s.target_lang || 'id'
       setSourceLang(sl); sourceLangRef.current = sl
       setTargetLang(tl); targetLangRef.current = tl
+      if (s.preview_engine) setPreviewEngine(s.preview_engine)
       const ses = await startTranslation(name, {
         include_headers_footers: s.include_headers_footers,
         include_footnotes: s.include_footnotes,
@@ -37,9 +151,10 @@ export default function LiveTranslation() {
       setSession(ses)
       segmentsRef.current = ses.segments
       const firstPending = ses.segments.findIndex((x) => !x.approved)
-      if (firstPending >= 0) {
-        setActiveIdx(firstPending)
-        goToSegment(ses.segments, firstPending, sl, tl)
+      const targetIdx = firstPending >= 0 ? firstPending : 0
+      if (ses.segments.length > 0) {
+        setActiveIdx(targetIdx)
+        goToSegment(ses.segments, targetIdx, sl, tl)
       }
     })()
   }, [name])
@@ -55,10 +170,10 @@ export default function LiveTranslation() {
     const seg = segs[idx]
     if (!seg) return
     setIsFuzzy(!!seg.fuzzy)
-    if (seg.approved) {
-      setDraft(seg.translation || '')
-    } else if (seg.translation) {
-      setDraft(seg.translation)
+    if (seg.approved || seg.translation) {
+      setDraft(cleanDraft(seg.translation || ''))
+    } else if (reviewModeRef.current) {
+      setDraft('')
     } else {
       streamSegment(segs, idx, sl ?? sourceLangRef.current, tl ?? targetLangRef.current)
     }
@@ -86,36 +201,59 @@ export default function LiveTranslation() {
         if (!p.startsWith('data:')) continue
         const payload = JSON.parse(p.slice(5).trim())
         if (payload.token) setDraft((d) => d + payload.token)
-        if (payload.done) { setStreaming(false); return }
+        if (payload.done) {
+          setDraft((d) => cleanDraft(d))
+          setStreaming(false)
+          return
+        }
         if (payload.error) { setStreaming(false); alert(payload.error); return }
       }
     }
+    setDraft((d) => cleanDraft(d))
     setStreaming(false)
   }
 
   async function handleApprove() {
-    if (!draft.trim()) return
+    const cleaned = cleanDraft(draft)
+    if (!cleaned.trim()) return
     const segs = segmentsRef.current
     const seg = segs[activeIdx]
-    await approveSegment(name, seg.id, draft, isFuzzy)
+    await approveSegment(name, seg.id, cleaned, isFuzzy)
     const updated = segs.map((s, i) =>
-      i === activeIdx ? { ...s, translation: draft, approved: true, fuzzy: isFuzzy } : s
+      i === activeIdx ? { ...s, translation: cleaned, approved: true, fuzzy: isFuzzy } : s
     )
     segmentsRef.current = updated
     setSession((prev) => ({ ...prev, segments: updated }))
-    setDraft('')
-    setIsFuzzy(false)
-    const nextIdx = updated.findIndex((x, i) => i > activeIdx && !x.approved)
-    if (nextIdx >= 0) {
+    if (showPreview) {
+      triggerSeamlessRefresh(false)
+    }
+
+    let nextIdx = reviewModeRef.current
+      ? activeIdx + 1
+      : updated.findIndex((x, i) => i > activeIdx && !x.approved)
+    if (nextIdx < 0 && activeIdx + 1 < updated.length) {
+      nextIdx = activeIdx + 1
+    }
+
+    if (nextIdx >= 0 && nextIdx < updated.length) {
       setActiveIdx(nextIdx)
+      setIsFuzzy(!!updated[nextIdx]?.fuzzy)
       goToSegment(updated, nextIdx)
+    } else {
+      // Already on the last segment — keep the approved translation visible
+      setDraft(cleaned)
     }
   }
 
   function handleSkip() {
     const segs = segmentsRef.current
-    const nextIdx = segs.findIndex((x, i) => i > activeIdx && !x.approved)
-    if (nextIdx >= 0) {
+    let nextIdx = reviewModeRef.current
+      ? activeIdx + 1
+      : segs.findIndex((x, i) => i > activeIdx && !x.approved)
+    if (nextIdx < 0 && activeIdx + 1 < segs.length) {
+      nextIdx = activeIdx + 1
+    }
+    if (nextIdx >= 0 && nextIdx < segs.length) {
       setActiveIdx(nextIdx)
       goToSegment(segs, nextIdx)
     }
@@ -126,19 +264,101 @@ export default function LiveTranslation() {
     setActiveIdx(idx)
     setIsFuzzy(!!segs[idx]?.fuzzy)
     setDraft(segs[idx]?.translation || '')
-    // Don't auto-stream when user clicks; let them decide with Re-translate
-    if (!segs[idx]?.approved && !segs[idx]?.translation) {
+    // Don't auto-stream in review mode or if segment already has translation/approved
+    if (!reviewModeRef.current && !segs[idx]?.approved && !segs[idx]?.translation) {
       streamSegment(segs, idx)
     }
   }
+
+  const handleJumpToRef = useRef(handleJumpTo)
+  handleJumpToRef.current = handleJumpTo
+
+  useEffect(() => {
+    const tokRe = /[\p{L}\p{N}]+/gu
+    function tokenizeNorm(str) {
+      return (str || '').toLowerCase().match(tokRe) || []
+    }
+    function maxContiguousOverlap(a, b) {
+      if (!a.length || !b.length) return 0
+      let best = 0
+      for (let i = 0; i < a.length; i++) {
+        for (let j = 0; j < b.length; j++) {
+          if (a[i] !== b[j]) continue
+          let k = 0
+          while (i + k < a.length && j + k < b.length && a[i + k] === b[j + k]) k++
+          if (k > best) best = k
+        }
+      }
+      return best
+    }
+
+    function onPreviewMessage(event) {
+      const data = event.data
+      if (!data) return
+      if (data.type === 'previewSyncStatus') {
+        setPreviewSyncing(!!data.syncing)
+        return
+      }
+      const segs = segmentsRef.current
+      if (!segs || !segs.length) return
+
+      if (data.type === 'selectSegment' && data.segId) {
+        const idx = segs.findIndex((s) => s.id === data.segId)
+        if (idx >= 0) handleJumpToRef.current(idx)
+        return
+      }
+
+      if (data.type === 'selectSegmentByText' && data.phraseText) {
+        const pToks = tokenizeNorm(data.phraseText)
+        if (!pToks.length) return
+        const clicked = data.clickedWord || ''
+        const ratio = data.ratio || 0
+
+        let bestIdx = -1
+        let bestScore = -1
+
+        for (let i = 0; i < segs.length; i++) {
+          const s = segs[i]
+          const txt = data.kind === 'source'
+            ? (s.source || '')
+            : ((s.approved && s.translation) ? s.translation : (s.source || ''))
+          const sToks = tokenizeNorm(txt)
+          if (!sToks.length) continue
+
+          const overlap = maxContiguousOverlap(pToks, sToks)
+          if (overlap === 0) continue
+
+          const phraseCov = overlap / pToks.length
+          const segCov = overlap / sToks.length
+          const hasWord = clicked && sToks.includes(clicked) ? 0.25 : 0
+          const posDist = Math.abs((i / segs.length) - ratio)
+          const score = phraseCov * 2.0 + segCov * 1.2 + hasWord - posDist * 0.4
+          if (score > bestScore) {
+            bestScore = score
+            bestIdx = i
+          }
+        }
+
+        if (bestIdx >= 0) {
+          handleJumpToRef.current(bestIdx)
+        }
+      }
+    }
+
+    window.addEventListener('message', onPreviewMessage)
+    return () => {
+      window.removeEventListener('message', onPreviewMessage)
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+    }
+  }, [])
 
   function handleRetranslate() {
     streamSegment(segmentsRef.current, activeIdx)
   }
 
   async function handleExport() {
-    const r = await exportTranslated(name)
-    alert(`Exported: ${r.filename}`)
+    await exportTranslated(name)
+    window.location.href = downloadUrl(name, 'odt')
   }
 
   if (!session) return <div className="page"><p className="text-muted">Loading...</p></div>
@@ -148,13 +368,20 @@ export default function LiveTranslation() {
   const approvedCount = segments.filter((s) => s.approved).length
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 49px)' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 50px)' }}>
 
       {/* Top bar */}
       <div style={{ padding: '.6rem 1.25rem', borderBottom: '1px solid var(--border)', background: 'var(--surface)', display: 'flex', alignItems: 'center', gap: '.75rem', flexShrink: 0 }}>
         <Link to="/" className="btn btn-ghost" style={{ padding: '.3rem .7rem' }}>← Back</Link>
-        <span style={{ fontWeight: 600, fontSize: '.9rem' }}>Live Translation</span>
-        <span className="text-muted" style={{ fontSize: '.8rem', fontFamily: 'monospace' }}>{name}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '.5rem', flexWrap: 'wrap' }}>
+          <span style={{ fontWeight: 600, fontSize: '.9rem' }}>{reviewMode ? 'Live Review' : 'Live Translation'}</span>
+          <span className="text-muted" style={{ fontSize: '.8rem', fontFamily: 'monospace' }}>{name}</span>
+          {reviewMode ? (
+            <span className="badge badge-orange" style={{ fontSize: '.68rem' }}>REVIEW MODE</span>
+          ) : (
+            <span className="badge badge-green" style={{ fontSize: '.68rem' }}>LIVE TRANSLATE</span>
+          )}
+        </div>
         <div style={{ flex: 1 }} />
         <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.35rem', fontSize: '.8rem' }}>
           From <input value={sourceLang} onChange={(e) => { setSourceLang(e.target.value); sourceLangRef.current = e.target.value }} className="lang-input" style={{ width: 48 }} />
@@ -170,6 +397,14 @@ export default function LiveTranslation() {
         </div>
         <button onClick={() => setShowDoc((v) => !v)} className="btn btn-ghost" style={{ fontSize: '.78rem' }}>
           {showDoc ? 'Hide Document' : 'Show Document'}
+        </button>
+        <button
+          onClick={togglePreview}
+          className={`btn ${showPreview ? 'btn-primary' : 'btn-ghost'}`}
+          style={{ fontSize: '.78rem' }}
+          title="Tampilkan atau sembunyikan preview ODT asli di sebelah kanan"
+        >
+          {showPreview ? 'Hide Preview' : 'Show Preview'}
         </button>
         <button onClick={handleExport} className="btn btn-warning" style={{ fontSize: '.8rem' }}>Export ODT</button>
       </div>
@@ -210,8 +445,13 @@ export default function LiveTranslation() {
           </div>
         )}
 
-        {/* Right: translation panel */}
-        <div style={{ flex: 1, overflow: 'auto', padding: '1.25rem 1.5rem' }}>
+        {/* Center: translation panel */}
+        <div style={{
+          flex: showPreview ? '1 1 380px' : 1,
+          minWidth: showPreview ? 340 : undefined,
+          overflow: 'auto',
+          padding: '1.25rem 1.5rem',
+        }}>
           {!active ? (
             <div className="card" style={{ textAlign: 'center', padding: '2.5rem', maxWidth: 480, margin: '0 auto' }}>
               <p style={{ marginBottom: '.75rem' }}>All segments approved.</p>
@@ -219,9 +459,40 @@ export default function LiveTranslation() {
             </div>
           ) : (
             <div style={{ maxWidth: 700 }}>
-              <div style={{ marginBottom: '.75rem', display: 'flex', alignItems: 'center', gap: '.5rem' }}>
-                <span className="badge badge-gray" style={{ textTransform: 'none', letterSpacing: 0, fontSize: '.75rem' }}>{active.type}</span>
-                <span className="text-muted" style={{ fontSize: '.75rem' }}>segment {activeIdx + 1} of {segments.length}</span>
+              <div style={{ marginBottom: '.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '.5rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '.5rem' }}>
+                  <span className="badge badge-gray" style={{ textTransform: 'none', letterSpacing: 0, fontSize: '.75rem' }}>{active.type}</span>
+                  <span className="text-muted" style={{ fontSize: '.75rem' }}>segment {activeIdx + 1} of {segments.length}</span>
+                </div>
+
+                <label
+                  className="checkbox-label"
+                  style={{
+                    display: 'inline-flex',
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: '.45rem',
+                    cursor: 'pointer',
+                    fontSize: '.82rem',
+                    userSelect: 'none',
+                    fontWeight: 600,
+                    color: reviewMode ? 'var(--blue)' : 'var(--text-muted)',
+                  }}
+                  title="Dalam Review Mode, LLM tidak dipanggil otomatis saat membuka atau berpindah segmen"
+                >
+                  <input
+                    type="checkbox"
+                    checked={reviewMode}
+                    onChange={(e) => toggleReviewMode(e.target.checked)}
+                    style={{
+                      cursor: 'pointer',
+                      width: '15px',
+                      height: '15px',
+                      margin: 0,
+                    }}
+                  />
+                  <span>Review mode</span>
+                </label>
               </div>
 
               <h3 style={{ marginBottom: '.4rem', textTransform: 'none', letterSpacing: 0, fontSize: '.85rem', color: 'var(--text-muted)' }}>SOURCE</h3>
@@ -285,6 +556,118 @@ export default function LiveTranslation() {
             </div>
           )}
         </div>
+
+        {/* Right: real ODT rendered preview / side-by-side diff */}
+        {showPreview && (
+          <div style={{
+            flex: '1.4 1 520px',
+            minWidth: 400,
+            borderLeft: '1px solid var(--border)',
+            background: '#f8fafc',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+          }}>
+            <div style={{
+              padding: '.4rem .8rem',
+              borderBottom: '1px solid var(--border)',
+              background: 'var(--surface)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '.5rem',
+              flexShrink: 0,
+              flexWrap: 'wrap',
+            }}>
+              <span style={{ fontSize: '.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '.05em' }}>
+                ODT Preview
+              </span>
+              <div style={{ display: 'flex', gap: '.25rem', marginLeft: '.25rem' }}>
+                {[
+                  { id: 'diff', label: 'Diff (Sebelahan)' },
+                  { id: 'translated', label: 'Terjemahan' },
+                  { id: 'source', label: 'Teks Sumber' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => changePreviewMode(opt.id)}
+                    className={`btn ${previewMode === opt.id ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ padding: '.2rem .55rem', fontSize: '.72rem' }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <div style={{ flex: 1 }} />
+              {previewSyncing && (
+                <span className="text-muted" style={{ fontSize: '.7rem' }}>Syncing…</span>
+              )}
+              <div style={{ display: 'flex', gap: '.2rem', alignItems: 'center' }} title="Pilih engine render preview">
+                {[
+                  { id: 'html', label: 'HTML' },
+                  { id: 'libreoffice', label: 'LibreOffice 1:1' },
+                ].map((eng) => (
+                  <button
+                    key={eng.id}
+                    type="button"
+                    onClick={() => { setPreviewEngine(eng.id); setPreviewSyncing(false) }}
+                    className={`btn ${previewEngine === eng.id ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ padding: '.2rem .5rem', fontSize: '.7rem' }}
+                  >
+                    {eng.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => triggerSeamlessRefresh(true)}
+                className="btn btn-ghost"
+                style={{ padding: '.2rem .55rem', fontSize: '.72rem' }}
+                title="Render ulang preview ODT terbaru"
+              >
+                ↻ Refresh
+              </button>
+            </div>
+
+            <div style={{ flex: 1, display: 'flex', overflow: 'hidden', gap: '2px', background: 'var(--border)' }}>
+              {(previewMode === 'source' || previewMode === 'diff') && (
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#fff', overflow: 'hidden' }}>
+                  {previewMode === 'diff' && (
+                    <div style={{ padding: '.25rem .6rem', fontSize: '.7rem', fontWeight: 600, background: '#f1f5f9', color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>
+                      Teks Sumber
+                    </div>
+                  )}
+                  <iframe
+                    ref={sourceIframeRef}
+                    key={`source-${previewEngine}`}
+                    title="Source ODT Preview"
+                    src={previewPdfUrl(name, 'source', 0, '', previewEngine)}
+                    onLoad={() => syncPreviewHighlight(activeIdx)}
+                    style={{ width: '100%', height: '100%', border: 'none' }}
+                  />
+                </div>
+              )}
+
+              {(previewMode === 'translated' || previewMode === 'diff') && (
+                <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#fff', overflow: 'hidden' }}>
+                  {previewMode === 'diff' && (
+                    <div style={{ padding: '.25rem .6rem', fontSize: '.7rem', fontWeight: 600, background: '#f0fdf4', color: '#15803d', borderBottom: '1px solid var(--border)' }}>
+                      Terjemahan (Real ODT)
+                    </div>
+                  )}
+                  <iframe
+                    ref={translatedIframeRef}
+                    key={`translated-${previewEngine}`}
+                    title="Translated ODT Preview"
+                    src={previewPdfUrl(name, 'translated', 0, '', previewEngine)}
+                    onLoad={() => syncPreviewHighlight(activeIdx)}
+                    style={{ width: '100%', height: '100%', border: 'none' }}
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )
