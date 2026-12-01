@@ -10,4 +10,5 @@ build/
 *.egg-info/
 .pytest_cache/
 *.zip
+*.tar.gz
 build_binary.sh
