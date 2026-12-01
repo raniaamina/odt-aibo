@@ -1,17 +1,83 @@
-import { useState, useEffect, useRef } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react'
+import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   startTranslation, resetSession, completeStart, completePause, completeResume,
-  completeStop, approveSegment, exportTranslated, fetchSettings,
+  completeStop, approveSegment, exportTranslated, fetchSettings, replaceInSession,
+  downloadUrl,
 } from '../api'
+
+function AutoResizeTextarea({ value, onChange, className }) {
+  const textareaRef = useRef(null)
+
+  const adjustHeight = () => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const borderOffset = el.offsetHeight - el.clientHeight
+    el.style.height = `${Math.max(56, el.scrollHeight + borderOffset)}px`
+  }
+
+  useLayoutEffect(() => {
+    adjustHeight()
+  }, [value])
+
+  return (
+    <textarea
+      ref={textareaRef}
+      value={value}
+      onChange={(e) => {
+        adjustHeight()
+        onChange(e)
+      }}
+      className={className}
+      rows={1}
+    />
+  )
+}
 
 export default function CompleteDocument() {
   const { filename } = useParams()
   const name = decodeURIComponent(filename)
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const isMarathonUrl = searchParams.get('marathon') === '1'
+
+  const [isMarathon, setIsMarathon] = useState(() => {
+    return isMarathonUrl || sessionStorage.getItem('odt_marathon_active') === 'true'
+  })
+  const [marathonFiles, setMarathonFiles] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('odt_marathon_files') || '[]')
+    } catch {
+      return []
+    }
+  })
+  const [marathonIndex, setMarathonIndex] = useState(() => {
+    return parseInt(sessionStorage.getItem('odt_marathon_index') || '0', 10)
+  })
+  const [marathonParallel, setMarathonParallel] = useState(() => {
+    return parseInt(sessionStorage.getItem('odt_marathon_parallel') || '4', 10)
+  })
+  const [marathonNotice, setMarathonNotice] = useState(null)
+  const autoStartedRef = useRef(false)
+  const isAdvancingRef = useRef(false)
+
   const [session, setSession] = useState(null)
   const [status, setStatus] = useState('idle') // idle | running | paused | done | stopped
   const [sourceLang, setSourceLang] = useState('en')
   const [targetLang, setTargetLang] = useState('id')
+  const [concurrency, setConcurrency] = useState(() => {
+    if (isMarathonUrl || sessionStorage.getItem('odt_marathon_active') === 'true') {
+      return parseInt(sessionStorage.getItem('odt_marathon_parallel') || '4', 10)
+    }
+    return 4
+  })
+  const [showFindReplace, setShowFindReplace] = useState(false)
+  const [findText, setFindText] = useState('')
+  const [replaceText, setReplaceText] = useState('')
+  const [matchCase, setMatchCase] = useState(false)
+  const [replaceMessage, setReplaceMessage] = useState(null)
+  const [isReplacing, setIsReplacing] = useState(false)
   const readerRef = useRef(null)
 
   async function loadSession() {
@@ -29,7 +95,95 @@ export default function CompleteDocument() {
     setStatus('idle')
   }
 
-  useEffect(() => { loadSession() }, [name])
+  useEffect(() => {
+    autoStartedRef.current = false
+    isAdvancingRef.current = false
+    setMarathonNotice(null)
+    loadSession()
+  }, [name])
+
+  useEffect(() => {
+    if (isMarathon && marathonParallel) {
+      setConcurrency(marathonParallel)
+    }
+  }, [isMarathon, marathonParallel])
+
+  function stopMarathon() {
+    sessionStorage.removeItem('odt_marathon_active')
+    sessionStorage.removeItem('odt_marathon_files')
+    sessionStorage.removeItem('odt_marathon_index')
+    sessionStorage.removeItem('odt_marathon_parallel')
+    setIsMarathon(false)
+  }
+
+  function advanceMarathon() {
+    if (isAdvancingRef.current) return
+    isAdvancingRef.current = true
+    exportTranslated(name).catch(() => {})
+    const nextIdx = marathonIndex + 1
+    if (nextIdx < marathonFiles.length) {
+      const nextFile = marathonFiles[nextIdx]
+      setMarathonNotice(`✓ Selesai! Membuka "${nextFile}" (${nextIdx + 1} dari ${marathonFiles.length})...`)
+      sessionStorage.setItem('odt_marathon_index', String(nextIdx))
+      setMarathonIndex(nextIdx)
+      setTimeout(() => {
+        navigate(`/complete/${encodeURIComponent(nextFile)}?marathon=1`)
+      }, 1500)
+    } else {
+      stopMarathon()
+      setMarathonNotice(`🎉 Marathon Selesai! Semua ${marathonFiles.length} dokumen telah selesai diterjemahkan.`)
+    }
+  }
+
+  useEffect(() => {
+    if (!session || !isMarathon || autoStartedRef.current) return
+    const pending = session.segments.filter((s) => !s.approved || !(s.translation || '').trim())
+    if (pending.length > 0) {
+      autoStartedRef.current = true
+      startRun()
+    } else {
+      autoStartedRef.current = true
+      advanceMarathon()
+    }
+  }, [session, isMarathon])
+
+  const segments = session?.segments || []
+  const approvedCount = segments.filter((s) => s.approved).length
+
+  const { matchCount, matchingSegmentsCount } = useMemo(() => {
+    if (!findText || !session?.segments) return { matchCount: 0, matchingSegmentsCount: 0 }
+    try {
+      const flags = matchCase ? 'g' : 'gi'
+      const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const regex = new RegExp(escaped, flags)
+      let total = 0
+      let segs = 0
+      for (const s of session.segments) {
+        const text = s.translation || ''
+        const matches = text.match(regex)
+        if (matches && matches.length > 0) {
+          total += matches.length
+          segs += 1
+        }
+      }
+      return { matchCount: total, matchingSegmentsCount: segs }
+    } catch {
+      return { matchCount: 0, matchingSegmentsCount: 0 }
+    }
+  }, [findText, matchCase, session?.segments])
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F' || e.key === 'h' || e.key === 'H')) {
+        e.preventDefault()
+        setShowFindReplace((prev) => !prev)
+      } else if (e.key === 'Escape' && showFindReplace) {
+        setShowFindReplace(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [showFindReplace])
 
   async function handleReset() {
     if (!confirm('Reset session? Semua terjemahan yang belum di-export akan hilang.')) return
@@ -37,14 +191,36 @@ export default function CompleteDocument() {
     await loadSession()
   }
 
-  if (!session) return <div className="page"><p className="text-muted">Loading...</p></div>
+  async function handleReplaceAll() {
+    if (!findText) return
+    if (matchCount === 0) {
+      alert(`Teks "${findText}" tidak ditemukan pada hasil terjemahan.`)
+      return
+    }
+    if (!confirm(`Ganti semua ${matchCount} kata "${findText}" dengan "${replaceText}" pada ${matchingSegmentsCount} segmen?`)) {
+      return
+    }
+    setIsReplacing(true)
+    try {
+      const res = await replaceInSession(name, findText, replaceText, matchCase)
+      if (res?.session) {
+        setSession(res.session)
+      }
+      setReplaceMessage(`Berhasil mengganti ${res.replaced_count} kemunculan di ${res.updated_segments} segmen.`)
+      setTimeout(() => setReplaceMessage(null), 4000)
+    } catch (err) {
+      alert(`Gagal mengganti teks: ${err.message}`)
+    } finally {
+      setIsReplacing(false)
+    }
+  }
 
-  const segments = session.segments
-  const approvedCount = segments.filter((s) => s.approved).length
+  if (!session) return <div className="page"><p className="text-muted">Loading...</p></div>
 
   async function startRun() {
     setStatus('running')
-    const resp = await completeStart(name, 5, '', { source_lang: sourceLang, target_lang: targetLang })
+    const par = isMarathon ? marathonParallel : concurrency
+    const resp = await completeStart(name, 5, par, '', { source_lang: sourceLang, target_lang: targetLang })
     const reader = resp.body.getReader()
     readerRef.current = reader
     const decoder = new TextDecoder()
@@ -65,17 +241,31 @@ export default function CompleteDocument() {
           }))
         }
         if (payload.done) {
-          setStatus(payload.stopped ? 'stopped' : 'done')
+          const finalStatus = payload.stopped ? 'stopped' : 'done'
+          setStatus(finalStatus)
+          if (finalStatus === 'done' && isMarathon) {
+            advanceMarathon()
+          }
           return
         }
       }
     }
     setStatus('done')
+    if (isMarathon) {
+      advanceMarathon()
+    }
   }
 
   async function onPause() { await completePause(name); setStatus('paused') }
   async function onResume() { await completeResume(name); setStatus('running') }
-  async function onStop() { await completeStop(name); setStatus('stopped') }
+  async function onStop() {
+    await completeStop(name)
+    setStatus('stopped')
+    if (isMarathon) {
+      stopMarathon()
+      setMarathonNotice('⏹ Marathon dihentikan.')
+    }
+  }
 
   function onEdit(idx, newText) {
     setSession((prev) => ({
@@ -86,8 +276,8 @@ export default function CompleteDocument() {
   }
 
   async function onExport() {
-    const r = await exportTranslated(name)
-    alert(`Exported: ${r.filename}`)
+    await exportTranslated(name)
+    window.location.href = downloadUrl(name, 'odt')
   }
 
   const statusBadge = {
@@ -100,37 +290,187 @@ export default function CompleteDocument() {
 
   return (
     <div className="page-wide">
-      <div className="row" style={{ justifyContent: 'space-between', marginBottom: '.75rem' }}>
-        <h1 style={{ marginBottom: 0 }}>Complete Document</h1>
-        <Link to="/" className="btn btn-ghost">← Back</Link>
-      </div>
-      <p className="text-muted" style={{ marginBottom: '1rem', fontSize: '.8rem', fontFamily: 'monospace' }}>{name}</p>
-
-      <div className="toolbar">
-        <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
-          From <input value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} className="lang-input" />
-        </label>
-        <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
-          To <input value={targetLang} onChange={(e) => setTargetLang(e.target.value)} className="lang-input" />
-        </label>
-
-        {status === 'idle' && <button onClick={startRun} className="btn btn-primary">Start</button>}
-        {status === 'running' && <button onClick={onPause} className="btn btn-warning">Pause</button>}
-        {status === 'paused' && <button onClick={onResume} className="btn btn-primary">Resume</button>}
-        {(status === 'running' || status === 'paused') && <button onClick={onStop} className="btn btn-danger">Stop</button>}
-        <button onClick={onExport} className="btn btn-success">Export ODT</button>
-        {(status === 'idle' || status === 'done' || status === 'stopped') && (
-          <button onClick={handleReset} className="btn btn-ghost" title="Hapus session dan mulai dari awal">Reset</button>
+      <div className="complete-sticky-header">
+        {isMarathon && (
+          <div className="marathon-banner">
+            <div className="marathon-banner-info">
+              <span className="marathon-pill">🏃 MARATHON</span>
+              <span>Dokumen <b>{marathonIndex + 1}</b> dari <b>{marathonFiles.length}</b>: <code style={{ fontSize: '.8rem' }}>{name}</code></span>
+              <span className="text-muted" style={{ fontSize: '.75rem' }}>(Paralel: {marathonParallel})</span>
+            </div>
+            <div className="marathon-banner-actions">
+              {marathonIndex + 1 < marathonFiles.length && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStop()
+                    advanceMarathon()
+                  }}
+                  className="btn btn-ghost"
+                  style={{ padding: '.2rem .5rem', fontSize: '.75rem' }}
+                  title="Lewati dokumen ini dan buka dokumen berikutnya"
+                >
+                  Lewati ⏭
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onStop}
+                className="btn btn-danger"
+                style={{ padding: '.2rem .6rem', fontSize: '.75rem' }}
+                title="Hentikan seluruh proses Marathon"
+              >
+                ⏹ Stop Marathon
+              </button>
+            </div>
+          </div>
         )}
 
-        {statusBadge}
+        {marathonNotice && (
+          <div style={{
+            padding: '.35rem .75rem',
+            background: '#dcfce7',
+            border: '1px solid #86efac',
+            borderRadius: 'var(--radius-sm)',
+            fontSize: '.8rem',
+            fontWeight: 600,
+            color: '#15803d',
+            marginBottom: '.4rem',
+          }}>
+            {marathonNotice}
+          </div>
+        )}
 
-        <div style={{ flex: 1 }}>
-          <div className="progress-wrap">
-            <progress value={approvedCount} max={segments.length} />
-            <span className="text-muted" style={{ fontSize: '.75rem' }}>{approvedCount} / {segments.length}</span>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: '.4rem' }}>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: '.75rem', flexWrap: 'wrap' }}>
+            <h1 style={{ marginBottom: 0, fontSize: '1.35rem' }}>Complete Document</h1>
+            <span className="text-muted" style={{ fontSize: '.8rem', fontFamily: 'monospace' }}>{name}</span>
+          </div>
+          <Link to="/" className="btn btn-ghost" style={{ padding: '.25rem .6rem' }}>← Back</Link>
+        </div>
+
+        <div className="toolbar" style={{ margin: 0, paddingBottom: '.25rem', borderBottom: 'none' }}>
+          <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
+            From <input value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} className="lang-input" />
+          </label>
+          <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
+            To <input value={targetLang} onChange={(e) => setTargetLang(e.target.value)} className="lang-input" />
+          </label>
+          <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }} title="Jumlah request translasi paralel bersamaan">
+            Parallel <input
+              type="number"
+              min="1"
+              max="16"
+              value={concurrency}
+              disabled={status === 'running' || status === 'paused'}
+              onChange={(e) => setConcurrency(Math.max(1, parseInt(e.target.value) || 1))}
+              className="lang-input"
+              style={{ width: '48px', textAlign: 'center' }}
+            />
+          </label>
+
+          {status === 'idle' && <button onClick={startRun} className="btn btn-primary">Start</button>}
+          {status === 'running' && <button onClick={onPause} className="btn btn-warning">Pause</button>}
+          {status === 'paused' && <button onClick={onResume} className="btn btn-primary">Resume</button>}
+          {(status === 'running' || status === 'paused') && <button onClick={onStop} className="btn btn-danger">Stop</button>}
+          <button onClick={onExport} className="btn btn-success">Export ODT</button>
+          {(status === 'idle' || status === 'done' || status === 'stopped') && (
+            <button onClick={handleReset} className="btn btn-ghost" title="Hapus session dan mulai dari awal">Reset</button>
+          )}
+
+          <button
+            onClick={() => setShowFindReplace((prev) => !prev)}
+            className={`btn ${showFindReplace ? 'btn-primary' : 'btn-ghost'}`}
+            title="Cari & Ganti Teks (Ctrl+F / Ctrl+H)"
+          >
+            🔍 Cari & Ganti
+          </button>
+
+          {statusBadge}
+
+          <div style={{ flex: 1, minWidth: '180px' }}>
+            <div className="progress-wrap">
+              <progress value={approvedCount} max={segments.length} />
+              <span className="text-muted" style={{ fontSize: '.75rem' }}>{approvedCount} / {segments.length}</span>
+            </div>
           </div>
         </div>
+
+        {showFindReplace && (
+          <div className="find-replace-bar">
+            <div className="find-replace-inputs">
+              <div className="find-replace-field">
+                <span className="find-label">Cari:</span>
+                <input
+                  type="text"
+                  placeholder="Kata yang dicari..."
+                  value={findText}
+                  onChange={(e) => setFindText(e.target.value)}
+                  className="find-input"
+                  autoFocus
+                />
+              </div>
+              <div className="find-replace-field">
+                <span className="find-label">Ganti:</span>
+                <input
+                  type="text"
+                  placeholder="Ganti dengan..."
+                  value={replaceText}
+                  onChange={(e) => setReplaceText(e.target.value)}
+                  className="replace-input"
+                />
+              </div>
+            </div>
+
+            <div className="find-replace-controls">
+              <label
+                className="find-case-toggle"
+                title="Match Case Replacement"
+                style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: '.35rem', cursor: 'pointer' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={matchCase}
+                  onChange={(e) => setMatchCase(e.target.checked)}
+                  style={{ margin: 0, cursor: 'pointer' }}
+                />
+                <span style={{ fontWeight: 600, fontSize: '.85rem' }}>Aa</span>
+              </label>
+
+              {findText && (
+                <span className={`find-match-badge ${matchCount > 0 ? 'badge-match' : 'badge-empty'}`}>
+                  {matchCount > 0
+                    ? `${matchCount} cocok (${matchingSegmentsCount} segmen)`
+                    : 'Tidak ada'}
+                </span>
+              )}
+
+              <button
+                onClick={handleReplaceAll}
+                disabled={!findText || matchCount === 0 || isReplacing}
+                className="btn btn-warning"
+                style={{ padding: '.25rem .7rem', fontSize: '.8rem' }}
+              >
+                {isReplacing ? 'Mengganti...' : 'Replace All'}
+              </button>
+
+              <button
+                onClick={() => setShowFindReplace(false)}
+                className="btn btn-ghost"
+                style={{ padding: '.25rem .5rem', fontSize: '.9rem', lineHeight: 1 }}
+                title="Tutup (Esc)"
+              >
+                ✕
+              </button>
+            </div>
+
+            {replaceMessage && (
+              <div className="find-replace-feedback">
+                ✓ {replaceMessage}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="segment-grid">
@@ -143,7 +483,7 @@ export default function CompleteDocument() {
               <div>{s.source}</div>
             </div>
             <div className="segment-translation">
-              <textarea
+              <AutoResizeTextarea
                 value={s.translation || ''}
                 onChange={(e) => onEdit(idx, e.target.value)}
                 className={s.approved ? 'approved' : ''}
