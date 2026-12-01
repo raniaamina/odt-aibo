@@ -10,6 +10,7 @@ from backend.services.glossary_service import load_glossary, merge_glossaries
 from backend.services.rules_service import load_rules
 from backend.services.session_service import load_session, save_session, clear_session
 from backend.services.providers import build_provider
+from backend.services.text_cleaner import clean_translation_text
 
 router = APIRouter(prefix="/translate", tags=["translation"])
 
@@ -71,6 +72,7 @@ class LiveRequest(BaseModel):
 class CompleteRequest(BaseModel):
     filename: str
     batch_size: int = 10
+    concurrency: int = 4
     model: str = ""
     source_lang: str | None = None
     target_lang: str | None = None
@@ -78,6 +80,13 @@ class CompleteRequest(BaseModel):
 
 class ExportRequest(BaseModel):
     filename: str
+
+
+class ReplaceRequest(BaseModel):
+    filename: str
+    find: str
+    replace: str
+    match_case: bool = False
 
 
 _stop_flags: dict[str, bool] = {}
@@ -169,7 +178,7 @@ def approve(req: ApproveRequest):
     found = False
     for s in session["segments"]:
         if s["id"] == req.segment_id:
-            s["translation"] = req.translation
+            s["translation"] = clean_translation_text(req.translation)
             s["approved"] = True
             s["fuzzy"] = req.fuzzy
             found = True
@@ -178,6 +187,42 @@ def approve(req: ApproveRequest):
         raise HTTPException(404, "Segment not found")
     save_session(safe_name, session)
     return {"approved": req.segment_id, "fuzzy": req.fuzzy}
+
+
+@router.post("/replace")
+def replace_all(req: ReplaceRequest):
+    if not req.find:
+        raise HTTPException(400, "Find text cannot be empty")
+    safe_name = Path(req.filename).name
+    session = load_session(safe_name)
+    if not session:
+        raise HTTPException(404, "No session for this file")
+
+    import re
+    flags = 0 if req.match_case else re.IGNORECASE
+    pattern = re.compile(re.escape(req.find), flags)
+
+    count = 0
+    updated_segments = 0
+
+    for s in session.get("segments", []):
+        trans = s.get("translation") or ""
+        if pattern.search(trans):
+            new_trans, n = pattern.subn(req.replace, trans)
+            if n > 0:
+                s["translation"] = new_trans
+                s["approved"] = True
+                count += n
+                updated_segments += 1
+
+    if count > 0:
+        save_session(safe_name, session)
+
+    return {
+        "replaced_count": count,
+        "updated_segments": updated_segments,
+        "session": session,
+    }
 
 
 @router.post("/complete/pause/{filename}")
@@ -200,7 +245,7 @@ def stop_complete(filename: str):
 
 @router.post("/complete/start")
 async def complete_start(req: CompleteRequest):
-    """Stream progress events as the full document is translated in batches."""
+    """Stream progress events as the full document is translated in parallel batches."""
     provider, settings, provider_cfg = _get_active_provider()
     safe_name = Path(req.filename).name
 
@@ -226,62 +271,118 @@ async def complete_start(req: CompleteRequest):
         yield f"data: {json.dumps({'total': total})}\n\n"
 
         def _needs_translation(s):
-            return not s.get("approved") or not s.get("translation", "").strip()
+            return not s.get("approved") or not (s.get("translation") or "").strip()
 
         pending_idx = [i for i, s in enumerate(segments) if _needs_translation(s)]
         batch_size = max(1, req.batch_size)
+        concurrency = max(1, min(16, req.concurrency))
 
-        i = 0
-        while i < len(pending_idx):
-            if _stop_flags.get(safe_name):
-                save_session(safe_name, session)
-                yield f"data: {json.dumps({'stopped': True, 'done': True})}\n\n"
-                return
-            while _pause_flags.get(safe_name):
-                await asyncio.sleep(0.5)
+        event_queue = asyncio.Queue()
+        session_lock = asyncio.Lock()
+
+        batch_queue = asyncio.Queue()
+        for i in range(0, len(pending_idx), batch_size):
+            batch_queue.put_nowait(pending_idx[i:i + batch_size])
+
+        async def worker():
+            while not batch_queue.empty():
                 if _stop_flags.get(safe_name):
-                    save_session(safe_name, session)
-                    yield f"data: {json.dumps({'stopped': True, 'done': True})}\n\n"
-                    return
+                    break
+                while _pause_flags.get(safe_name):
+                    await asyncio.sleep(0.5)
+                    if _stop_flags.get(safe_name):
+                        break
+                if _stop_flags.get(safe_name):
+                    break
 
-            batch_slice = pending_idx[i:i + batch_size]
-            batch_texts = [segments[k]["source"] for k in batch_slice]
-            try:
-                raw = await provider.translate(system_prompt, build_batch_user_message(batch_texts), model)
-                translations = _parse_json_array(raw, expected=len(batch_texts))
-                for k, t in zip(batch_slice, translations):
-                    segments[k]["translation"] = t
-                    segments[k]["approved"] = True
-                    segments[k].pop("error", None)
-                save_session(safe_name, session)
-                for k in batch_slice:
-                    yield f"data: {json.dumps({'index': k, 'segment': segments[k]})}\n\n"
-            except Exception as e:
-                for k in batch_slice:
-                    segments[k]["error"] = str(e)
-                save_session(safe_name, session)
-                yield f"data: {json.dumps({'batch_error': str(e), 'indexes': batch_slice})}\n\n"
+                try:
+                    batch_slice = batch_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
 
-            i += batch_size
+                batch_texts = [segments[k]["source"] for k in batch_slice]
+                try:
+                    raw = await provider.translate(system_prompt, build_batch_user_message(batch_texts), model)
+                    translations = _parse_json_array(raw, expected=len(batch_texts))
+                    async with session_lock:
+                        for k, t in zip(batch_slice, translations):
+                            segments[k]["translation"] = clean_translation_text(t)
+                            segments[k]["approved"] = True
+                            segments[k].pop("error", None)
+                        save_session(safe_name, session)
+                    for k in batch_slice:
+                        await event_queue.put({'index': k, 'segment': segments[k]})
+                except Exception as e:
+                    async with session_lock:
+                        for k in batch_slice:
+                            segments[k]["error"] = str(e)
+                        save_session(safe_name, session)
+                    await event_queue.put({'batch_error': str(e), 'indexes': batch_slice})
+                finally:
+                    batch_queue.task_done()
 
-        # Retry pass: translate any segments that ended up with empty translation
-        # (can happen when AI returns fewer items than expected and we padded with "")
-        empty_idx = [i for i, s in enumerate(segments) if not s.get("translation", "").strip()]
-        for k in empty_idx:
-            if _stop_flags.get(safe_name):
-                break
-            try:
-                raw = await provider.translate(system_prompt, build_user_message(segments[k]["source"]), model)
-                segments[k]["translation"] = raw.strip()
-                segments[k]["approved"] = True
-                segments[k].pop("error", None)
-                save_session(safe_name, session)
-                yield f"data: {json.dumps({'index': k, 'segment': segments[k]})}\n\n"
-            except Exception as e:
-                segments[k]["error"] = str(e)
-                save_session(safe_name, session)
+        async def retry_worker(retry_queue):
+            while not retry_queue.empty():
+                if _stop_flags.get(safe_name):
+                    break
+                while _pause_flags.get(safe_name):
+                    await asyncio.sleep(0.5)
+                    if _stop_flags.get(safe_name):
+                        break
+                if _stop_flags.get(safe_name):
+                    break
 
-        yield f"data: {json.dumps({'done': True, 'total': total})}\n\n"
+                try:
+                    k = retry_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+
+                try:
+                    raw = await provider.translate(system_prompt, build_user_message(segments[k]["source"]), model)
+                    async with session_lock:
+                        segments[k]["translation"] = clean_translation_text(raw.strip())
+                        segments[k]["approved"] = True
+                        segments[k].pop("error", None)
+                        save_session(safe_name, session)
+                    await event_queue.put({'index': k, 'segment': segments[k]})
+                except Exception as e:
+                    async with session_lock:
+                        segments[k]["error"] = str(e)
+                        save_session(safe_name, session)
+                finally:
+                    retry_queue.task_done()
+
+        async def run_pipeline():
+            workers = [asyncio.create_task(worker()) for _ in range(concurrency)]
+            await asyncio.gather(*workers, return_exceptions=True)
+
+            if not _stop_flags.get(safe_name):
+                empty_idx = [i for i, s in enumerate(segments) if not (s.get("translation") or "").strip()]
+                if empty_idx:
+                    retry_queue = asyncio.Queue()
+                    for k in empty_idx:
+                        retry_queue.put_nowait(k)
+                    retries = [asyncio.create_task(retry_worker(retry_queue)) for _ in range(concurrency)]
+                    await asyncio.gather(*retries, return_exceptions=True)
+
+            await event_queue.put(None)
+
+        pipeline_task = asyncio.create_task(run_pipeline())
+
+        try:
+            while True:
+                item = await event_queue.get()
+                if item is None:
+                    break
+                yield f"data: {json.dumps(item)}\n\n"
+        finally:
+            if not pipeline_task.done():
+                pipeline_task.cancel()
+
+        if _stop_flags.get(safe_name):
+            yield f"data: {json.dumps({'stopped': True, 'done': True})}\n\n"
+        else:
+            yield f"data: {json.dumps({'done': True, 'total': total})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -303,8 +404,8 @@ def _parse_json_array(raw: str, expected: int) -> list[str]:
         arr = json.loads(text[start:end + 1])
     if not isinstance(arr, list):
         raise ValueError("Expected JSON array")
-    # Pad or trim to match expected count rather than hard-failing
-    result = [str(x) for x in arr]
+    # Clean and unwrap any objects/dicts/serialized dicts to pure text
+    result = [clean_translation_text(x) for x in arr]
     if len(result) < expected:
         result.extend([""] * (expected - len(result)))
     elif len(result) > expected:
