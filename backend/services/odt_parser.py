@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import zipfile
 from lxml import etree
+from backend.services.text_cleaner import clean_translation_text
 
 
 # ODT XML namespaces
@@ -25,20 +26,58 @@ NS = {
     "fo":     "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
 }
 
-_TEXT_P  = f"{{{NS['text']}}}p"
-_TEXT_H  = f"{{{NS['text']}}}h"
-_DRAW_FRAME   = f"{{{NS['draw']}}}frame"
-_TABLE_CELL   = f"{{{NS['table']}}}table-cell"
-_TEXT_NOTE    = f"{{{NS['text']}}}note"
+_TEXT_P        = f"{{{NS['text']}}}p"
+_TEXT_H        = f"{{{NS['text']}}}h"
+_TEXT_SPAN     = f"{{{NS['text']}}}span"
+_TEXT_A        = f"{{{NS['text']}}}a"
+_LINE_BREAK    = f"{{{NS['text']}}}line-break"
+_TAB           = f"{{{NS['text']}}}tab"
+_SPACE         = f"{{{NS['text']}}}s"
+_DRAW_FRAME    = f"{{{NS['draw']}}}frame"
+_TABLE_CELL    = f"{{{NS['table']}}}table-cell"
+_TEXT_NOTE     = f"{{{NS['text']}}}note"
 _TEXT_NOTEBODY = f"{{{NS['text']}}}note-body"
 
-# Tags whose text content we collect (leaf text containers)
-_TRANSPARENT  = {
-    f"{{{NS['text']}}}span",
-    f"{{{NS['text']}}}a",
-    f"{{{NS['text']}}}p",
-    f"{{{NS['text']}}}h",
+# Void elements that never hold .text content
+_VOID_TAGS = {
+    _LINE_BREAK,
+    _TAB,
+    _SPACE,
+    f"{{{NS['text']}}}soft-page-break",
+    f"{{{NS['text']}}}bookmark",
+    f"{{{NS['text']}}}bookmark-start",
+    f"{{{NS['text']}}}bookmark-end",
+    f"{{{NS['text']}}}reference-mark",
+    f"{{{NS['text']}}}reference-mark-start",
+    f"{{{NS['text']}}}reference-mark-end",
+    f"{{{NS['text']}}}toc-mark-start",
+    f"{{{NS['text']}}}toc-mark-end",
+    f"{{{NS['text']}}}alphabetical-index-mark-start",
+    f"{{{NS['text']}}}alphabetical-index-mark-end",
 }
+
+# Atomic ODT fields managed by LibreOffice (must not have .text overwritten)
+_FIELD_TAGS = {
+    f"{{{NS['text']}}}sequence-ref",
+    f"{{{NS['text']}}}reference-ref",
+    f"{{{NS['text']}}}bookmark-ref",
+    f"{{{NS['text']}}}note-ref",
+    f"{{{NS['text']}}}page-number",
+    f"{{{NS['text']}}}page-count",
+    f"{{{NS['text']}}}date",
+    f"{{{NS['text']}}}time",
+    f"{{{NS['text']}}}chapter",
+    f"{{{NS['text']}}}title",
+    f"{{{NS['text']}}}subject",
+    f"{{{NS['text']}}}author-name",
+    f"{{{NS['text']}}}file-name",
+    f"{{{NS['text']}}}sequence",
+    f"{{{NS['text']}}}user-defined",
+    f"{{{NS['text']}}}database-display",
+    f"{{{NS['text']}}}expression",
+    f"{{{NS['text']}}}text-input",
+}
+
 # Tags whose text we skip entirely (don't include in segment text)
 _SKIP_SUBTREE = {
     f"{{{NS['text']}}}note",
@@ -48,11 +87,21 @@ _SKIP_SUBTREE = {
 
 
 def _collect_text(elem) -> str:
-    """Collect all text content from an element, skipping certain subtrees."""
+    """Collect all visible text content from an element, preserving line-breaks, tabs, and spaces."""
     parts = []
 
     def _walk(e):
         if e.tag in _SKIP_SUBTREE:
+            return
+        if e.tag == _LINE_BREAK:
+            parts.append("\n")
+            return
+        if e.tag == _TAB:
+            parts.append("\t")
+            return
+        if e.tag == _SPACE:
+            count = int(e.get(f"{{{NS['text']}}}c", 1))
+            parts.append(" " * count)
             return
         if e.text:
             parts.append(e.text)
@@ -61,7 +110,6 @@ def _collect_text(elem) -> str:
             if child.tail:
                 parts.append(child.tail)
 
-    # Don't add elem.text twice — _walk handles it
     if elem.text:
         parts.append(elem.text)
     for child in elem:
@@ -239,7 +287,7 @@ def inject_translations(odt_path: Path, segments: list[dict], out_path: Path) ->
             continue
 
         seg = id_to_segment[seg_id]
-        new_text = seg["translation"]
+        new_text = clean_translation_text(seg["translation"])
         _inject_text(elem, new_text)
 
         if seg.get("fuzzy"):
@@ -282,74 +330,137 @@ def _apply_fuzzy_highlight(elem) -> None:
     elem.append(span)
 
 
-def _collect_leaf_runs(elem) -> list:
-    """Collect all text slot positions in document order.
+def _collect_slots(elem) -> list[dict]:
+    """Collect structured slots in document order.
 
-    Each slot is {"elem": lxml_element, "attr": "text"|"tail"}.
-    We include ALL slots (even empty/whitespace-only) so the structure
-    is fully represented and we can zero out leftover slots.
-
-    Stops descending into _SKIP_SUBTREE tags.
-    The root elem's own .text is slot 0.
+    Slot kinds:
+    - "text": editable .text or .tail attribute on an element
+    - "linebreak": <text:line-break/> (void, represents '\\n')
+    - "tab": <text:tab/> (void, represents '\\t')
+    - "space": <text:s/> (void, represents spaces)
+    - "field": atomic LibreOffice field (<text:sequence-ref>, etc.), .text must not be modified
     """
-    runs = []
+    slots: list[dict] = []
 
-    def _walk(e, is_root=False):
+    def _walk(e, is_root=False, in_span=False):
         if not is_root and e.tag in _SKIP_SUBTREE:
-            # Still record the tail (it belongs to parent context)
             return
-        if is_root or e.tag not in _SKIP_SUBTREE:
-            runs.append({"elem": e, "attr": "text"})
+        if not is_root and e.tag == _LINE_BREAK:
+            slots.append({"kind": "linebreak", "elem": e, "orig": "\n"})
+            return
+        if not is_root and e.tag == _TAB:
+            slots.append({"kind": "tab", "elem": e, "orig": "\t"})
+            return
+        if not is_root and e.tag == _SPACE:
+            count = int(e.get(f"{{{NS['text']}}}c", 1))
+            slots.append({"kind": "space", "elem": e, "orig": " " * count})
+            return
+        if not is_root and e.tag in _VOID_TAGS:
+            return
+        if not is_root and e.tag in _FIELD_TAGS:
+            slots.append({"kind": "field", "elem": e, "orig": _collect_text(e)})
+            return
+
+        child_in_span = in_span or (not is_root and e.tag in (_TEXT_SPAN, _TEXT_A))
+        slots.append({
+            "kind": "text",
+            "elem": e,
+            "attr": "text",
+            "orig": e.text or "",
+            "is_styled": child_in_span,
+        })
         for child in e:
-            _walk(child)
-            runs.append({"elem": child, "attr": "tail"})
+            _walk(child, is_root=False, in_span=child_in_span)
+            slots.append({
+                "kind": "text",
+                "elem": child,
+                "attr": "tail",
+                "orig": child.tail or "",
+                "is_styled": child_in_span,
+            })
 
-    _walk(elem, is_root=True)
-    return runs
+    _walk(elem, is_root=True, in_span=False)
+    return slots
 
 
-def _inject_text(elem, new_text: str) -> None:
-    """Replace the visible text of a paragraph with new_text.
+def _has_word_boundary(text: str, start: int, end: int) -> bool:
+    """Check that alphanumeric edges of text[start:end] don't split a word."""
+    if start < end and text[start].isalnum() and start > 0 and text[start - 1].isalnum():
+        return False
+    if start < end and text[end - 1].isalnum() and end < len(text) and text[end].isalnum():
+        return False
+    return True
 
-    Strategy: collect all leaf text slots in order, concatenate their
-    current values to get the original text, then re-distribute the new
-    text word-by-word into the same slots proportionally.
 
-    This preserves all element structure (spans, links, soft-page-break, etc.)
-    while replacing only text content.
-    """
-    runs = _collect_leaf_runs(elem)
-    if not runs:
-        elem.text = new_text
+def _find_anchor_match(
+    new_text: str,
+    anchor: str,
+    search_start: int,
+    expected_pos: int,
+    require_boundary: bool = True,
+    case_insensitive_fallback: bool = True,
+) -> tuple[int, int] | None:
+    """Find the best occurrence of anchor in new_text[search_start:] closest to expected_pos."""
+    if not anchor:
+        return None
+
+    def _search(haystack: str, needle: str) -> list[tuple[int, int]]:
+        matches = []
+        pos = search_start
+        while True:
+            idx = haystack.find(needle, pos)
+            if idx == -1:
+                break
+            end = idx + len(needle)
+            if not require_boundary or _has_word_boundary(new_text, idx, end):
+                matches.append((idx, end))
+            pos = idx + 1
+        return matches
+
+    candidates = _search(new_text, anchor)
+    if not candidates and case_insensitive_fallback:
+        candidates = _search(new_text.lower(), anchor.lower())
+
+    if not candidates:
+        return None
+
+    return min(candidates, key=lambda m: abs(m[0] - expected_pos))
+
+
+def _distribute_gap(text_slots: list[dict], gap_text: str) -> None:
+    """Distribute gap_text across editable text_slots proportionally by original length."""
+    if not text_slots:
+        return
+    if len(text_slots) == 1:
+        setattr(text_slots[0]["elem"], text_slots[0]["attr"], gap_text)
         return
 
-    # Get current values (None → "")
-    orig_vals = [getattr(r["elem"], r["attr"]) or "" for r in runs]
+    orig_vals = [s["orig"] for s in text_slots]
     orig_total = sum(len(v) for v in orig_vals)
 
     if orig_total == 0:
-        # No existing text — put everything in the root's .text slot
-        elem.text = new_text
+        setattr(text_slots[0]["elem"], text_slots[0]["attr"], gap_text)
+        for s in text_slots[1:]:
+            setattr(s["elem"], s["attr"], "")
         return
 
-    if len(runs) == 1:
-        setattr(runs[0]["elem"], runs[0]["attr"], new_text)
-        return
-
-    # Split new_text into tokens (words + spaces) to distribute cleanly
-    tokens = _tokenize(new_text)
+    tokens = _tokenize(gap_text)
     total_tokens = len(tokens)
 
-    # Assign each run a token quota proportional to its original char share
     quotas = []
     for v in orig_vals:
         share = len(v) / orig_total
         quotas.append(max(0, round(share * total_tokens)))
 
-    # Fix rounding so sum(quotas) == total_tokens
     diff = total_tokens - sum(quotas)
     if diff > 0:
-        quotas[-1] += diff
+        # Prefer adding leftover tokens to the last originally non-empty slot
+        target_idx = len(quotas) - 1
+        for i in range(len(orig_vals) - 1, -1, -1):
+            if orig_vals[i]:
+                target_idx = i
+                break
+        quotas[target_idx] += diff
     elif diff < 0:
         for i in range(len(quotas) - 1, -1, -1):
             reduce = min(-diff, quotas[i])
@@ -358,12 +469,151 @@ def _inject_text(elem, new_text: str) -> None:
             if diff == 0:
                 break
 
-    # Assign tokens to slots
     token_pos = 0
-    for i, r in enumerate(runs):
-        chunk_tokens = tokens[token_pos:token_pos + quotas[i]]
-        setattr(r["elem"], r["attr"], "".join(chunk_tokens))
+    for i, s in enumerate(text_slots):
+        chunk = "".join(tokens[token_pos:token_pos + quotas[i]])
+        setattr(s["elem"], s["attr"], chunk)
         token_pos += quotas[i]
+
+
+def _inject_text(elem, new_text: str) -> None:
+    """Replace the visible text of a paragraph with new_text accurately.
+
+    Uses anchor-based alignment for line-breaks, atomic ODT fields (e.g.
+    <text:sequence-ref>), and verbatim inline spans (<text:span>/<text:a>),
+    then distributes remaining text proportionally within each bounded gap.
+    """
+    slots = _collect_slots(elem)
+    if not slots:
+        elem.text = new_text
+        return
+
+    text_slots = [s for s in slots if s["kind"] == "text"]
+    orig_total = sum(len(s["orig"]) for s in slots)
+
+    if orig_total == 0:
+        if text_slots:
+            setattr(text_slots[0]["elem"], text_slots[0]["attr"], new_text)
+            for s in text_slots[1:]:
+                setattr(s["elem"], s["attr"], "")
+        else:
+            elem.text = new_text
+        return
+
+    if len(slots) == 1 and slots[0]["kind"] == "text":
+        setattr(slots[0]["elem"], slots[0]["attr"], new_text)
+        return
+
+    # Compute original character offsets for expected-position scoring
+    orig_offsets = []
+    pos = 0
+    for s in slots:
+        orig_offsets.append(pos)
+        pos += len(s["orig"])
+
+    # Phase 1: Match structural and verbatim anchors left-to-right
+    import re
+    anchors: list[tuple[int, int, int]] = []  # (slot_idx, match_start, match_end)
+    search_start = 0
+    forced_tail_text: str | None = None
+
+    for i, s in enumerate(slots):
+        kind = s["kind"]
+        expected_pos = round((orig_offsets[i] / orig_total) * len(new_text))
+        match = None
+
+        if kind == "linebreak":
+            match = _find_anchor_match(
+                new_text, "\n", search_start, expected_pos,
+                require_boundary=False, case_insensitive_fallback=False,
+            )
+        elif kind == "tab":
+            tab_match = _find_anchor_match(
+                new_text, "\t", search_start, expected_pos,
+                require_boundary=False, case_insensitive_fallback=False,
+            )
+            if tab_match is not None:
+                match = tab_match
+            else:
+                # Check if this tab separates a TOC/index title from a trailing page number
+                after_slots = slots[i + 1:]
+                has_later_break = any(x["kind"] in ("tab", "linebreak") for x in after_slots)
+                expected_page = "".join(x["orig"] for x in after_slots).strip()
+                if (
+                    not has_later_break
+                    and expected_page
+                    and len(expected_page) <= 8
+                    and re.fullmatch(r"\d+|[ivxlcdm]+", expected_page, re.IGNORECASE)
+                ):
+                    rem = new_text[search_start:].rstrip()
+                    orig_before = "".join(x["orig"] for x in slots[:i])
+                    orig_full = orig_before + expected_page
+                    page_pat = re.compile(r"^(.*?)(\s*)" + re.escape(expected_page) + r"$")
+                    m_page = page_pat.match(rem)
+                    should_split_tail = False
+                    if m_page and (m_page.group(1).strip() or anchors):
+                        if not orig_before.rstrip().endswith(expected_page):
+                            should_split_tail = True
+                        elif rem.count(expected_page) >= orig_full.count(expected_page):
+                            should_split_tail = True
+
+                    if should_split_tail:
+                        title_end = search_start + len(m_page.group(1))
+                        page_start = title_end + len(m_page.group(2))
+                        anchors.append((i, title_end, page_start))
+                        break
+                    else:
+                        # Page number was dropped from translation; keep full title before tab and restore page number
+                        end_pos = len(new_text.rstrip())
+                        anchors.append((i, end_pos, end_pos))
+                        forced_tail_text = expected_page
+                        break
+        elif kind == "field":
+            anchor = s["orig"].strip()
+            if anchor:
+                match = _find_anchor_match(
+                    new_text, anchor, search_start, expected_pos,
+                    require_boundary=True, case_insensitive_fallback=True,
+                )
+        elif kind == "text" and s["is_styled"]:
+            anchor = s["orig"].strip()
+            # Match styled spans >= 2 chars (or single alnum char as standalone word)
+            if len(anchor) >= 2 or (len(anchor) == 1 and anchor.isalnum()):
+                cand = _find_anchor_match(
+                    new_text, anchor, search_start, expected_pos,
+                    require_boundary=True, case_insensitive_fallback=True,
+                )
+                if cand is not None:
+                    # Guard against matching an unrelated occurrence way too far from expected_pos
+                    max_drift = max(50, int(len(new_text) * 0.45))
+                    if abs(cand[0] - expected_pos) <= max_drift:
+                        match = cand
+
+        if match is not None:
+            anchors.append((i, match[0], match[1]))
+            search_start = match[1]
+
+    # Phase 2: Fill anchors and distribute each bounded gap
+    prev_slot = 0
+    prev_text_pos = 0
+
+    for slot_idx, m_start, m_end in anchors:
+        gap_slots = [s for s in slots[prev_slot:slot_idx] if s["kind"] == "text"]
+        _distribute_gap(gap_slots, new_text[prev_text_pos:m_start])
+
+        anchor_slot = slots[slot_idx]
+        if anchor_slot["kind"] == "text":
+            setattr(anchor_slot["elem"], anchor_slot["attr"], new_text[m_start:m_end])
+        # Note: for "field", "linebreak", and "tab", we leave the XML element untouched
+        # and consume new_text[m_start:m_end] so it is never duplicated into surrounding tails.
+
+        prev_slot = slot_idx + 1
+        prev_text_pos = m_end
+
+    # Final trailing gap
+    tail_slots = [s for s in slots[prev_slot:] if s["kind"] == "text"]
+    tail_content = forced_tail_text if forced_tail_text is not None else new_text[prev_text_pos:]
+    _distribute_gap(tail_slots, tail_content)
 
 
 def _tokenize(text: str) -> list[str]:
