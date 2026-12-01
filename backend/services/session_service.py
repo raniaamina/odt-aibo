@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import backend.config as config
+from backend.services.text_cleaner import clean_translation_text
 
 
 def _session_path(project: str) -> Path:
@@ -15,7 +16,21 @@ def load_session(project: str) -> dict | None:
     if not path.exists():
         return None
     with path.open() as f:
-        return json.load(f)
+        data = json.load(f)
+
+    if data and "segments" in data:
+        modified = False
+        for s in data["segments"]:
+            trans = s.get("translation")
+            if trans and isinstance(trans, (str, dict, list)):
+                cleaned = clean_translation_text(trans)
+                if cleaned != trans:
+                    s["translation"] = cleaned
+                    modified = True
+        if modified:
+            save_session(project, data)
+
+    return data
 
 
 def save_session(project: str, data: dict) -> None:
