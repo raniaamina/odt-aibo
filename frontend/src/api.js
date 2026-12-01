@@ -12,12 +12,48 @@ export async function uploadFile(file) {
   return r.json()
 }
 
+export async function uploadFiles(files) {
+  const fd = new FormData()
+  for (const file of files) {
+    fd.append('files', file)
+  }
+  const r = await fetch(`${BASE}/files/upload`, { method: 'POST', body: fd })
+  return r.json()
+}
+
 export async function deleteFile(filename) {
   return fetch(`${BASE}/files/${filename}`, { method: 'DELETE' })
 }
 
 export function downloadUrl(filename, format = 'odt') {
   return `${BASE}/files/${encodeURIComponent(filename)}/download?format=${format}`
+}
+
+export function previewPdfUrl(filename, kind = 'translated', version = 0, activeSegId = '', engine = '') {
+  const activeParam = activeSegId ? `&active=${encodeURIComponent(activeSegId)}` : ''
+  const engineParam = engine ? `&engine=${encodeURIComponent(engine)}` : ''
+  return `${BASE}/files/${encodeURIComponent(filename)}/preview?kind=${kind}&v=${version}${activeParam}${engineParam}`
+}
+
+export async function bulkDownload(filenames, format = 'odt') {
+  const r = await fetch(`${BASE}/files/bulk-download`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filenames, format }),
+  })
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}))
+    throw new Error(err.detail || 'Gagal membuat file ZIP')
+  }
+  const blob = await r.blob()
+  const url = window.URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `translations-${format}.zip`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.URL.revokeObjectURL(url)
 }
 
 export async function fetchSettings() {
@@ -128,6 +164,15 @@ export async function approveSegment(filename, segment_id, translation, fuzzy = 
   return r.json()
 }
 
+export async function replaceInSession(filename, find, replace, matchCase = false) {
+  const r = await fetch(`${BASE}/translate/replace`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename, find, replace, match_case: matchCase }),
+  })
+  return r.json()
+}
+
 export function liveStream(filename, segment_id, source, model = '', langs = {}) {
   return fetch(`${BASE}/translate/live/stream`, {
     method: 'POST',
@@ -136,11 +181,11 @@ export function liveStream(filename, segment_id, source, model = '', langs = {})
   })
 }
 
-export function completeStart(filename, batch_size = 10, model = '', langs = {}) {
+export function completeStart(filename, batch_size = 10, concurrency = 4, model = '', langs = {}) {
   return fetch(`${BASE}/translate/complete/start`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ filename, batch_size, model, ...langs }),
+    body: JSON.stringify({ filename, batch_size, concurrency, model, ...langs }),
   })
 }
 
