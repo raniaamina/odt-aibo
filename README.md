@@ -110,3 +110,7 @@ Data is stored locally under `~/.odt-aibo/`:
 | OpenRouter | Cloud | Live / Searchable |
 | Google AI | Cloud | Live / Searchable |
 | Custom | OpenAI-compatible | Live / Custom |
+
+## License
+
+This project is licensed under the GNU General Public License v3.0 — see the [LICENSE](LICENSE) file for details.
