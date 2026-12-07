@@ -1,39 +1,11 @@
-import { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   startTranslation, resetSession, completeStart, completePause, completeResume,
-  completeStop, approveSegment, exportTranslated, fetchSettings, replaceInSession,
+  completeStop, approveSegment, exportTranslated, fetchSettings, fetchProviders, replaceInSession,
   downloadUrl,
 } from '../api'
-
-function AutoResizeTextarea({ value, onChange, className }) {
-  const textareaRef = useRef(null)
-
-  const adjustHeight = () => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const borderOffset = el.offsetHeight - el.clientHeight
-    el.style.height = `${Math.max(56, el.scrollHeight + borderOffset)}px`
-  }
-
-  useLayoutEffect(() => {
-    adjustHeight()
-  }, [value])
-
-  return (
-    <textarea
-      ref={textareaRef}
-      value={value}
-      onChange={(e) => {
-        adjustHeight()
-        onChange(e)
-      }}
-      className={className}
-      rows={1}
-    />
-  )
-}
+import AutoResizeTextarea from '../components/AutoResizeTextarea.jsx'
 
 export default function CompleteDocument() {
   const { filename } = useParams()
@@ -64,6 +36,7 @@ export default function CompleteDocument() {
 
   const [session, setSession] = useState(null)
   const [status, setStatus] = useState('idle') // idle | running | paused | done | stopped
+  const [providerReady, setProviderReady] = useState(true)
   const [sourceLang, setSourceLang] = useState('en')
   const [targetLang, setTargetLang] = useState('id')
   const [concurrency, setConcurrency] = useState(() => {
@@ -79,9 +52,12 @@ export default function CompleteDocument() {
   const [replaceMessage, setReplaceMessage] = useState(null)
   const [isReplacing, setIsReplacing] = useState(false)
   const readerRef = useRef(null)
+  const findInputRef = useRef(null)
 
   async function loadSession() {
-    const s = await fetchSettings()
+    const [s, provs] = await Promise.all([fetchSettings(), fetchProviders()])
+    const activeProv = (provs || []).find((p) => p.id === s.active_provider)
+    setProviderReady(!!activeProv && !!activeProv.model)
     setSourceLang(s.source_lang || 'en')
     setTargetLang(s.target_lang || 'id')
     const ses = await startTranslation(name, {
@@ -137,6 +113,12 @@ export default function CompleteDocument() {
 
   useEffect(() => {
     if (!session || !isMarathon || autoStartedRef.current) return
+    if (!providerReady) {
+      autoStartedRef.current = true
+      stopMarathon()
+      setMarathonNotice('⚠ Tidak ada provider aktif. Konfigurasikan provider & model di Settings untuk menjalankan Marathon.')
+      return
+    }
     const pending = session.segments.filter((s) => !s.approved || !(s.translation || '').trim())
     if (pending.length > 0) {
       autoStartedRef.current = true
@@ -176,7 +158,16 @@ export default function CompleteDocument() {
     const handleKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && (e.key === 'f' || e.key === 'F' || e.key === 'h' || e.key === 'H')) {
         e.preventDefault()
-        setShowFindReplace((prev) => !prev)
+        setShowFindReplace((prev) => {
+          const next = !prev
+          if (next) {
+            setTimeout(() => {
+              findInputRef.current?.focus()
+              findInputRef.current?.select()
+            }, 0)
+          }
+          return next
+        })
       } else if (e.key === 'Escape' && showFindReplace) {
         setShowFindReplace(false)
       }
@@ -220,39 +211,49 @@ export default function CompleteDocument() {
   async function startRun() {
     setStatus('running')
     const par = isMarathon ? marathonParallel : concurrency
-    const resp = await completeStart(name, 5, par, '', { source_lang: sourceLang, target_lang: targetLang })
-    const reader = resp.body.getReader()
-    readerRef.current = reader
-    const decoder = new TextDecoder()
-    let buf = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      const parts = buf.split('\n\n')
-      buf = parts.pop()
-      for (const p of parts) {
-        if (!p.startsWith('data:')) continue
-        const payload = JSON.parse(p.slice(5).trim())
-        if (payload.segment != null && payload.index != null) {
-          setSession((prev) => ({
-            ...prev,
-            segments: prev.segments.map((s, i) => i === payload.index ? payload.segment : s),
-          }))
-        }
-        if (payload.done) {
-          const finalStatus = payload.stopped ? 'stopped' : 'done'
-          setStatus(finalStatus)
-          if (finalStatus === 'done' && isMarathon) {
-            advanceMarathon()
+    try {
+      const resp = await completeStart(name, 5, par, '', { source_lang: sourceLang, target_lang: targetLang })
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}))
+        throw new Error(body.detail || `Failed to start translation (HTTP ${resp.status})`)
+      }
+      const reader = resp.body.getReader()
+      readerRef.current = reader
+      const decoder = new TextDecoder()
+      let buf = ''
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buf += decoder.decode(value, { stream: true })
+        const parts = buf.split('\n\n')
+        buf = parts.pop()
+        for (const p of parts) {
+          if (!p.startsWith('data:')) continue
+          const payload = JSON.parse(p.slice(5).trim())
+          if (payload.segment != null && payload.index != null) {
+            setSession((prev) => ({
+              ...prev,
+              segments: prev.segments.map((s, i) => i === payload.index ? payload.segment : s),
+            }))
           }
-          return
+          if (payload.done) {
+            const finalStatus = payload.stopped ? 'stopped' : 'done'
+            setStatus(finalStatus)
+            if (finalStatus === 'done' && isMarathon) {
+              advanceMarathon()
+            }
+            return
+          }
         }
       }
-    }
-    setStatus('done')
-    if (isMarathon) {
-      advanceMarathon()
+      setStatus('done')
+      if (isMarathon) {
+        advanceMarathon()
+      }
+    } catch (err) {
+      setStatus('idle')
+      if (isMarathon) stopMarathon()
+      alert(err?.message || 'Batch translation failed')
     }
   }
 
@@ -351,10 +352,10 @@ export default function CompleteDocument() {
 
         <div className="toolbar" style={{ margin: 0, paddingBottom: '.25rem', borderBottom: 'none' }}>
           <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
-            From <input value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} className="lang-input" />
+            From <input list="odt-lang-presets" value={sourceLang} onChange={(e) => setSourceLang(e.target.value)} className="lang-input" />
           </label>
           <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
-            To <input value={targetLang} onChange={(e) => setTargetLang(e.target.value)} className="lang-input" />
+            To <input list="odt-lang-presets" value={targetLang} onChange={(e) => setTargetLang(e.target.value)} className="lang-input" />
           </label>
           <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }} title="Jumlah request translasi paralel bersamaan">
             Parallel <input
@@ -369,7 +370,16 @@ export default function CompleteDocument() {
             />
           </label>
 
-          {status === 'idle' && <button onClick={startRun} className="btn btn-primary">Start</button>}
+          {status === 'idle' && (
+            <button
+              onClick={startRun}
+              disabled={!providerReady}
+              title={!providerReady ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : undefined}
+              className="btn btn-primary"
+            >
+              Start
+            </button>
+          )}
           {status === 'running' && <button onClick={onPause} className="btn btn-warning">Pause</button>}
           {status === 'paused' && <button onClick={onResume} className="btn btn-primary">Resume</button>}
           {(status === 'running' || status === 'paused') && <button onClick={onStop} className="btn btn-danger">Stop</button>}
@@ -396,12 +406,36 @@ export default function CompleteDocument() {
           </div>
         </div>
 
+        {!providerReady && (
+          <div style={{
+            padding: '.5rem .85rem',
+            background: '#fffbeb',
+            border: '1px solid #fde68a',
+            borderRadius: 'var(--radius-sm)',
+            marginTop: '.4rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '1rem',
+            fontSize: '.82rem',
+            color: '#92400e',
+          }}>
+            <span>
+              <strong>⚠ No active provider.</strong> Set up a provider with a model in Settings to enable AI translation.
+            </span>
+            <Link to="/settings" className="btn btn-primary" style={{ padding: '.25rem .75rem', fontSize: '.78rem', textDecoration: 'none' }}>
+              Open Settings
+            </Link>
+          </div>
+        )}
+
         {showFindReplace && (
           <div className="find-replace-bar">
             <div className="find-replace-inputs">
               <div className="find-replace-field">
                 <span className="find-label">Cari:</span>
                 <input
+                  ref={findInputRef}
                   type="text"
                   placeholder="Kata yang dicari..."
                   value={findText}
@@ -485,6 +519,7 @@ export default function CompleteDocument() {
             <div className="segment-translation">
               <AutoResizeTextarea
                 value={s.translation || ''}
+                minHeight={56}
                 onChange={(e) => onEdit(idx, e.target.value)}
                 className={s.approved ? 'approved' : ''}
               />

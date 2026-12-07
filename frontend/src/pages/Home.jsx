@@ -1,9 +1,9 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { fetchFiles, deleteFile, uploadFile, downloadUrl, bulkDownload } from '../api'
+import { fetchFiles, deleteFile, uploadFile, downloadUrl, bulkDownload, fetchSettings, fetchProviders } from '../api'
 
-function LiveDropdown({ filename, navigate }) {
+function LiveDropdown({ filename, navigate, ready }) {
   const [open, setOpen] = useState(false)
   const ref = useRef(null)
 
@@ -31,7 +31,11 @@ function LiveDropdown({ filename, navigate }) {
           <button
             type="button"
             className="dropdown-item"
+            disabled={!ready}
+            title={!ready ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : undefined}
+            style={!ready ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
             onClick={() => {
+              if (!ready) return
               setOpen(false)
               navigate(`/live/${encodeURIComponent(filename)}`)
             }}
@@ -103,6 +107,11 @@ export default function Home() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const { data: files = [], isLoading } = useQuery({ queryKey: ['files'], queryFn: fetchFiles })
+  const { data: settings, isSuccess: settingsSuccess } = useQuery({ queryKey: ['settings'], queryFn: fetchSettings })
+  const { data: providers = [], isSuccess: providersSuccess } = useQuery({ queryKey: ['providers'], queryFn: fetchProviders })
+  const activeProvider = providers.find((p) => p.id === settings?.active_provider)
+  const providerCheckDone = settingsSuccess && providersSuccess
+  const ready = !!activeProvider && !!activeProvider.model
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState(null)
   const [isDragging, setIsDragging] = useState(false)
@@ -224,6 +233,28 @@ export default function Home() {
       <h1 style={{ marginBottom: '.25rem' }}>ODT Translator</h1>
       <p className="text-muted" style={{ marginBottom: '1.5rem' }}>Upload an ODT file and choose a translation mode.</p>
 
+      {providerCheckDone && !ready && (
+        <div style={{
+          padding: '.75rem 1rem',
+          background: '#fffbeb',
+          border: '1px solid #fde68a',
+          borderRadius: 'var(--radius)',
+          marginBottom: '1.25rem',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '1rem',
+          flexWrap: 'wrap',
+        }}>
+          <span style={{ fontSize: '.875rem', color: '#92400e' }}>
+            <strong>⚠ No active provider.</strong> Set up a provider with a model in Settings to enable AI translation.
+          </span>
+          <Link to="/settings" className="btn btn-primary" style={{ padding: '.35rem .85rem', fontSize: '.82rem', textDecoration: 'none' }}>
+            Open Settings
+          </Link>
+        </div>
+      )}
+
       <label
         className={`dropzone ${isDragging ? 'dragging' : ''}`}
         onDragOver={handleDragOver}
@@ -281,6 +312,7 @@ export default function Home() {
 
               <button
                 type="button"
+                disabled={!ready}
                 onClick={() => {
                   setMarathonMode((v) => {
                     const next = !v
@@ -296,7 +328,7 @@ export default function Home() {
                 }}
                 className={`btn ${marathonMode ? 'btn-primary' : 'btn-ghost'}`}
                 style={{ padding: '.25rem .6rem', fontSize: '.8rem', display: 'flex', alignItems: 'center', gap: '.3rem' }}
-                title="Translasi otomatis beberapa dokumen berurutan dalam mode Complete"
+                title={!ready ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : 'Translasi otomatis beberapa dokumen berurutan dalam mode Complete'}
               >
                 <span>🏃 Marathon</span>
               </button>
@@ -371,7 +403,7 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={startMarathonRun}
-                  disabled={selectedFiles.length === 0}
+                  disabled={!ready || selectedFiles.length === 0}
                   className="btn btn-success"
                   style={{ padding: '.3rem .85rem', fontSize: '.85rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '.35rem' }}
                 >
@@ -540,8 +572,15 @@ export default function Home() {
                   </div>
                 </div>
                 <div className="file-row-actions">
-                  <LiveDropdown filename={filename} navigate={navigate} />
-                  <button onClick={() => navigate(`/complete/${encodeURIComponent(filename)}`)} className="btn btn-primary">Complete</button>
+                  <LiveDropdown filename={filename} navigate={navigate} ready={ready} />
+                  <button
+                    onClick={() => navigate(`/complete/${encodeURIComponent(filename)}`)}
+                    disabled={!ready}
+                    title={!ready ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : undefined}
+                    className="btn btn-primary"
+                  >
+                    Complete
+                  </button>
                   <DownloadDropdown filename={filename} />
                   <button onClick={() => del.mutate(filename)} className="btn btn-danger">Delete</button>
                 </div>

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, Link, useSearchParams } from 'react-router-dom'
-import { startTranslation, liveStream, approveSegment, exportTranslated, fetchSettings, downloadUrl, previewPdfUrl } from '../api'
+import { startTranslation, liveStream, approveSegment, exportTranslated, fetchSettings, fetchProviders, downloadUrl, previewPdfUrl } from '../api'
+import AutoResizeTextarea from '../components/AutoResizeTextarea.jsx'
 
 function cleanDraft(text) {
   if (!text) return ''
@@ -48,8 +49,11 @@ export default function LiveTranslation() {
   const [previewEngine, setPreviewEngine] = useState('html') // html | libreoffice
   const [previewSyncing, setPreviewSyncing] = useState(false)
   const [isFuzzy, setIsFuzzy] = useState(false)
+  const [providerReady, setProviderReady] = useState(true)
   const previewSeqRef = useRef(0)
   const refreshTimerRef = useRef(null)
+  const providerReadyRef = useRef(true)
+  const streamAbortRef = useRef(null)
 
   function togglePreview() {
     setShowPreview((v) => {
@@ -119,15 +123,24 @@ export default function LiveTranslation() {
     syncPreviewHighlight(activeIdx)
   }, [activeIdx, showPreview, previewMode, previewEngine, session])
 
+  function abortActiveStream() {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort()
+      streamAbortRef.current = null
+    }
+    setStreaming(false)
+  }
+
   function toggleReviewMode(val) {
     setReviewMode(val)
     reviewModeRef.current = val
     if (val) {
+      abortActiveStream()
       setSearchParams({ review: 'true' }, { replace: true })
     } else {
       setSearchParams({}, { replace: true })
       const seg = segmentsRef.current[activeIdx]
-      if (seg && !seg.approved && !draft.trim()) {
+      if (seg && !seg.approved && !draft.trim() && providerReadyRef.current) {
         streamSegment(segmentsRef.current, activeIdx)
       }
     }
@@ -135,7 +148,11 @@ export default function LiveTranslation() {
 
   useEffect(() => {
     (async () => {
-      const s = await fetchSettings()
+      const [s, provs] = await Promise.all([fetchSettings(), fetchProviders()])
+      const activeProv = (provs || []).find((p) => p.id === s.active_provider)
+      const isReady = !!activeProv && !!activeProv.model
+      setProviderReady(isReady)
+      providerReadyRef.current = isReady
       const sl = s.source_lang || 'en'
       const tl = s.target_lang || 'id'
       setSourceLang(sl); sourceLangRef.current = sl
@@ -169,10 +186,11 @@ export default function LiveTranslation() {
   function goToSegment(segs, idx, sl, tl) {
     const seg = segs[idx]
     if (!seg) return
+    abortActiveStream()
     setIsFuzzy(!!seg.fuzzy)
     if (seg.approved || seg.translation) {
       setDraft(cleanDraft(seg.translation || ''))
-    } else if (reviewModeRef.current) {
+    } else if (reviewModeRef.current || !providerReadyRef.current) {
       setDraft('')
     } else {
       streamSegment(segs, idx, sl ?? sourceLangRef.current, tl ?? targetLangRef.current)
@@ -182,35 +200,55 @@ export default function LiveTranslation() {
   async function streamSegment(segs, idx, sl, tl) {
     const seg = segs[idx]
     if (!seg) return
+    abortActiveStream()
+    const ctrl = new AbortController()
+    streamAbortRef.current = ctrl
     setStreaming(true)
     setDraft('')
-    const resp = await liveStream(
-      nameRef.current, seg.id, seg.source, '',
-      { source_lang: sl ?? sourceLangRef.current, target_lang: tl ?? targetLangRef.current },
-    )
-    const reader = resp.body.getReader()
-    const decoder = new TextDecoder()
-    let buf = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      const parts = buf.split('\n\n')
-      buf = parts.pop()
-      for (const p of parts) {
-        if (!p.startsWith('data:')) continue
-        const payload = JSON.parse(p.slice(5).trim())
-        if (payload.token) setDraft((d) => d + payload.token)
-        if (payload.done) {
-          setDraft((d) => cleanDraft(d))
-          setStreaming(false)
-          return
+    try {
+      const resp = await liveStream(
+        nameRef.current, seg.id, seg.source, '',
+        { source_lang: sl ?? sourceLangRef.current, target_lang: tl ?? targetLangRef.current },
+        ctrl.signal,
+      )
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}))
+        throw new Error(body.detail || `Streaming failed (HTTP ${resp.status})`)
+      }
+      const reader = resp.body.getReader()
+      const decoder = new TextDecoder()
+      let buf = ''
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (ctrl.signal.aborted) return
+        buf += decoder.decode(value, { stream: true })
+        const parts = buf.split('\n\n')
+        buf = parts.pop()
+        for (const p of parts) {
+          if (!p.startsWith('data:')) continue
+          const payload = JSON.parse(p.slice(5).trim())
+          if (payload.token) setDraft((d) => d + payload.token)
+          if (payload.done) {
+            setDraft((d) => cleanDraft(d))
+            return
+          }
+          if (payload.error) {
+            alert(payload.error)
+            return
+          }
         }
-        if (payload.error) { setStreaming(false); alert(payload.error); return }
+      }
+      setDraft((d) => cleanDraft(d))
+    } catch (err) {
+      if (err?.name === 'AbortError' || ctrl.signal.aborted) return
+      alert(err?.message || 'Translation stream failed')
+    } finally {
+      if (streamAbortRef.current === ctrl) {
+        streamAbortRef.current = null
+        setStreaming(false)
       }
     }
-    setDraft((d) => cleanDraft(d))
-    setStreaming(false)
   }
 
   async function handleApprove() {
@@ -261,11 +299,12 @@ export default function LiveTranslation() {
 
   function handleJumpTo(idx) {
     const segs = segmentsRef.current
+    abortActiveStream()
     setActiveIdx(idx)
     setIsFuzzy(!!segs[idx]?.fuzzy)
     setDraft(segs[idx]?.translation || '')
-    // Don't auto-stream in review mode or if segment already has translation/approved
-    if (!reviewModeRef.current && !segs[idx]?.approved && !segs[idx]?.translation) {
+    // Don't auto-stream in review mode, when no active provider is ready, or if segment already has translation/approved
+    if (!reviewModeRef.current && providerReadyRef.current && !segs[idx]?.approved && !segs[idx]?.translation) {
       streamSegment(segs, idx)
     }
   }
@@ -349,6 +388,7 @@ export default function LiveTranslation() {
     return () => {
       window.removeEventListener('message', onPreviewMessage)
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current)
+      abortActiveStream()
     }
   }, [])
 
@@ -384,10 +424,10 @@ export default function LiveTranslation() {
         </div>
         <div style={{ flex: 1 }} />
         <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.35rem', fontSize: '.8rem' }}>
-          From <input value={sourceLang} onChange={(e) => { setSourceLang(e.target.value); sourceLangRef.current = e.target.value }} className="lang-input" style={{ width: 48 }} />
+          From <input list="odt-lang-presets" value={sourceLang} onChange={(e) => { setSourceLang(e.target.value); sourceLangRef.current = e.target.value }} className="lang-input" style={{ width: 48 }} />
         </label>
         <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.35rem', fontSize: '.8rem' }}>
-          To <input value={targetLang} onChange={(e) => { setTargetLang(e.target.value); targetLangRef.current = e.target.value }} className="lang-input" style={{ width: 48 }} />
+          To <input list="odt-lang-presets" value={targetLang} onChange={(e) => { setTargetLang(e.target.value); targetLangRef.current = e.target.value }} className="lang-input" style={{ width: 48 }} />
         </label>
         <div style={{ minWidth: 160 }}>
           <div className="progress-wrap">
@@ -408,6 +448,29 @@ export default function LiveTranslation() {
         </button>
         <button onClick={handleExport} className="btn btn-warning" style={{ fontSize: '.8rem' }}>Export ODT</button>
       </div>
+
+      {/* Top bar ends */}
+      {!providerReady && !reviewMode && (
+        <div style={{
+          padding: '.5rem 1.25rem',
+          background: '#fffbeb',
+          borderBottom: '1px solid #fde68a',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '1rem',
+          fontSize: '.82rem',
+          color: '#92400e',
+          flexShrink: 0,
+        }}>
+          <span>
+            <strong>⚠ No active provider.</strong> Set up a provider with a model in Settings to enable AI translation.
+          </span>
+          <Link to="/settings" className="btn btn-primary" style={{ padding: '.25rem .75rem', fontSize: '.78rem', textDecoration: 'none' }}>
+            Open Settings
+          </Link>
+        </div>
+      )}
 
       {/* Body */}
       <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
@@ -529,18 +592,23 @@ export default function LiveTranslation() {
                   <span style={{ color: isFuzzy ? '#b45309' : 'var(--text-muted)', fontSize: '.8rem' }}>Mark as fuzzy</span>
                 </label>
               </div>
-              <textarea
+              <AutoResizeTextarea
                 value={draft}
+                minHeight={84}
                 onChange={(e) => setDraft(e.target.value)}
                 style={{
-                  minHeight: 140,
                   marginBottom: '.6rem',
                   borderColor: isFuzzy ? '#facc15' : (active.approved ? (active.fuzzy ? '#facc15' : '#86efac') : undefined),
                   backgroundColor: isFuzzy ? '#fefce8' : undefined,
                 }}
               />
               <div className="row">
-                <button onClick={handleRetranslate} disabled={streaming} className="btn btn-primary">
+                <button
+                  onClick={handleRetranslate}
+                  disabled={streaming || !providerReady}
+                  title={!providerReady ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : undefined}
+                  className="btn btn-primary"
+                >
                   {streaming ? 'Translating…' : 'Re-translate'}
                 </button>
                 <button

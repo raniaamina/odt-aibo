@@ -300,7 +300,7 @@ progress::-moz-progress-bar { background: var(--blue); border-radius: 99px; }
 /* ── Segment grid for CompleteDocument ── */
 .segment-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -322,12 +322,16 @@ progress::-moz-progress-bar { background: var(--blue); border-radius: 99px; }
   border-right: 1px solid var(--border);
   background: var(--surface);
   font-size: .875rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .segment-source-type { font-size: .7rem; color: var(--text-muted); margin-bottom: .25rem; }
 .segment-translation {
   padding: .4rem;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .segment-translation textarea {
   border-radius: var(--radius-sm);
