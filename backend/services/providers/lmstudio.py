@@ -16,6 +16,15 @@ class LMStudioProvider(BaseLLMProvider):
             r.raise_for_status()
             return [m["key"] for m in r.json().get("models", []) if m.get("type") == "llm"]
 
+    async def health_check(self) -> bool:
+        root = self.base_url.removesuffix("/v1")
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                r = await client.get(f"{root}/api/v1/models")
+                return r.status_code < 500
+        except Exception:
+            return False
+
     def _client(self) -> AsyncOpenAI:
         return AsyncOpenAI(base_url=f"{self.base_url}/v1", api_key=self.api_key)
 

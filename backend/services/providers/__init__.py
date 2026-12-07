@@ -1,3 +1,5 @@
+import inspect
+
 from .base import BaseLLMProvider
 from .lmstudio import LMStudioProvider
 from .ollama import OllamaProvider
@@ -23,5 +25,7 @@ def build_provider(config: dict) -> BaseLLMProvider:
     if kind not in PROVIDER_CLASSES:
         raise ValueError(f"Unknown provider type: {kind!r}. Valid types: {list(PROVIDER_CLASSES)}")
     cls = PROVIDER_CLASSES[kind]
-    kwargs = {k: v for k, v in config.items() if k not in ("type", "id", "label")}
+    sig = inspect.signature(cls.__init__)
+    accepted = set(sig.parameters.keys()) - {"self"}
+    kwargs = {k: v for k, v in config.items() if k in accepted}
     return cls(**kwargs)

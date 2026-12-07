@@ -1,14 +1,34 @@
+import httpx
 from typing import AsyncIterator
 import anthropic as sdk
 from .base import BaseLLMProvider
 
 class AnthropicProvider(BaseLLMProvider):
+    BASE_URL = "https://api.anthropic.com/v1"
+
     def __init__(self, api_key: str, model: str = "claude-sonnet-4-6"):
         self.api_key = api_key
         self.default_model = model
 
+    def _headers(self) -> dict:
+        return {
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01",
+        }
+
     async def list_models(self) -> list[str]:
-        return ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"]
+        async with httpx.AsyncClient(timeout=8) as client:
+            r = await client.get(f"{self.BASE_URL}/models", headers=self._headers())
+            r.raise_for_status()
+            return [m["id"] for m in r.json().get("data", [])]
+
+    async def health_check(self) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                r = await client.get(f"{self.BASE_URL}/models", headers=self._headers())
+                return r.status_code == 200
+        except Exception:
+            return False
 
     def _client(self):
         return sdk.AsyncAnthropic(api_key=self.api_key)

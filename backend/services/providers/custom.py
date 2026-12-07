@@ -1,3 +1,4 @@
+import httpx
 from typing import AsyncIterator
 from openai import AsyncOpenAI
 from .base import BaseLLMProvider
@@ -9,7 +10,26 @@ class CustomProvider(BaseLLMProvider):
         self.default_model = model
 
     async def list_models(self) -> list[str]:
-        return [self.default_model]
+        async with httpx.AsyncClient(timeout=8) as client:
+            r = await client.get(
+                f"{self.base_url}/models",
+                headers={"Authorization": f"Bearer {self.api_key or 'none'}"},
+            )
+            r.raise_for_status()
+            data = r.json()
+            ids = [m["id"] for m in data.get("data", [])]
+            return sorted(ids) if ids else [self.default_model]
+
+    async def health_check(self) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                r = await client.get(
+                    f"{self.base_url}/models",
+                    headers={"Authorization": f"Bearer {self.api_key or 'none'}"},
+                )
+                return r.status_code < 500
+        except Exception:
+            return False
 
     def _client(self) -> AsyncOpenAI:
         return AsyncOpenAI(base_url=self.base_url, api_key=self.api_key or "none")

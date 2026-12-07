@@ -3,6 +3,11 @@ from typing import AsyncIterator
 
 class BaseLLMProvider(ABC):
     @abstractmethod
+    async def health_check(self) -> bool:
+        """Return True if the provider endpoint / credentials appear reachable."""
+        ...
+
+    @abstractmethod
     async def list_models(self) -> list[str]:
         """Return available model IDs."""
         ...

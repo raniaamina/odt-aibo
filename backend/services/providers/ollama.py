@@ -14,6 +14,14 @@ class OllamaProvider(BaseLLMProvider):
             r.raise_for_status()
             return [m["name"] for m in r.json().get("models", [])]
 
+    async def health_check(self) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                r = await client.get(f"{self.base_url}/api/tags")
+                return r.status_code < 500
+        except Exception:
+            return False
+
     def _client(self) -> AsyncOpenAI:
         return AsyncOpenAI(base_url=f"{self.base_url}/v1", api_key=self.api_key)
 

@@ -1,3 +1,4 @@
+import httpx
 from typing import AsyncIterator
 from openai import AsyncOpenAI
 from .base import BaseLLMProvider
@@ -10,7 +11,24 @@ class OpenRouterProvider(BaseLLMProvider):
         self.default_model = model
 
     async def list_models(self) -> list[str]:
-        return [self.default_model]
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.get(
+                f"{self.BASE_URL}/models",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+            )
+            r.raise_for_status()
+            return sorted(m["id"] for m in r.json().get("data", []))
+
+    async def health_check(self) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=4) as client:
+                r = await client.get(
+                    f"{self.BASE_URL}/auth/key",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                )
+                return r.status_code == 200
+        except Exception:
+            return False
 
     def _client(self) -> AsyncOpenAI:
         return AsyncOpenAI(base_url=self.BASE_URL, api_key=self.api_key)

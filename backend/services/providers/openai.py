@@ -1,14 +1,36 @@
+import httpx
 from typing import AsyncIterator
 from openai import AsyncOpenAI
 from .base import BaseLLMProvider
 
 class OpenAIProvider(BaseLLMProvider):
+    BASE_URL = "https://api.openai.com/v1"
+
     def __init__(self, api_key: str, model: str = "gpt-4o"):
         self.api_key = api_key
         self.default_model = model
 
     async def list_models(self) -> list[str]:
-        return ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo"]
+        async with httpx.AsyncClient(timeout=8) as client:
+            r = await client.get(
+                f"{self.BASE_URL}/models",
+                headers={"Authorization": f"Bearer {self.api_key}"},
+            )
+            r.raise_for_status()
+            ids = [m["id"] for m in r.json().get("data", [])]
+            chat = [m for m in ids if m.startswith(("gpt-", "o1", "o3", "o4", "chatgpt-"))]
+            return sorted(chat) or sorted(ids)
+
+    async def health_check(self) -> bool:
+        try:
+            async with httpx.AsyncClient(timeout=3) as client:
+                r = await client.get(
+                    f"{self.BASE_URL}/models",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                )
+                return r.status_code == 200
+        except Exception:
+            return False
 
     def _client(self) -> AsyncOpenAI:
         return AsyncOpenAI(api_key=self.api_key)
