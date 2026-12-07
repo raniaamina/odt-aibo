@@ -378,6 +378,8 @@ async def complete_start(req: CompleteRequest):
         finally:
             if not pipeline_task.done():
                 pipeline_task.cancel()
+                await asyncio.gather(pipeline_task, return_exceptions=True)
+            save_session(safe_name, session)
 
         if _stop_flags.get(safe_name):
             yield f"data: {json.dumps({'stopped': True, 'done': True})}\n\n"
