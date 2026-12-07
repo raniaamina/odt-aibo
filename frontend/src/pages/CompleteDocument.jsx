@@ -99,7 +99,7 @@ export default function CompleteDocument() {
     const nextIdx = marathonIndex + 1
     if (nextIdx < marathonFiles.length) {
       const nextFile = marathonFiles[nextIdx]
-      setMarathonNotice(`✓ Selesai! Membuka "${nextFile}" (${nextIdx + 1} dari ${marathonFiles.length})...`)
+      setMarathonNotice(`✓ Done! Opening "${nextFile}" (${nextIdx + 1} of ${marathonFiles.length})...`)
       sessionStorage.setItem('odt_marathon_index', String(nextIdx))
       setMarathonIndex(nextIdx)
       setTimeout(() => {
@@ -107,7 +107,7 @@ export default function CompleteDocument() {
       }, 1500)
     } else {
       stopMarathon()
-      setMarathonNotice(`🎉 Marathon Selesai! Semua ${marathonFiles.length} dokumen telah selesai diterjemahkan.`)
+      setMarathonNotice(`🎉 Marathon Complete! All ${marathonFiles.length} documents have been translated.`)
     }
   }
 
@@ -116,7 +116,7 @@ export default function CompleteDocument() {
     if (!providerReady) {
       autoStartedRef.current = true
       stopMarathon()
-      setMarathonNotice('⚠ Tidak ada provider aktif. Konfigurasikan provider & model di Settings untuk menjalankan Marathon.')
+      setMarathonNotice('⚠ No active provider. Configure a provider and model in Settings to run Marathon.')
       return
     }
     const pending = session.segments.filter((s) => !s.approved || !(s.translation || '').trim())
@@ -177,7 +177,7 @@ export default function CompleteDocument() {
   }, [showFindReplace])
 
   async function handleReset() {
-    if (!confirm('Reset session? Semua terjemahan yang belum di-export akan hilang.')) return
+    if (!confirm('Reset session? All unexported translations will be lost.')) return
     await resetSession(name)
     await loadSession()
   }
@@ -185,10 +185,10 @@ export default function CompleteDocument() {
   async function handleReplaceAll() {
     if (!findText) return
     if (matchCount === 0) {
-      alert(`Teks "${findText}" tidak ditemukan pada hasil terjemahan.`)
+      alert(`Text "${findText}" was not found in translations.`)
       return
     }
-    if (!confirm(`Ganti semua ${matchCount} kata "${findText}" dengan "${replaceText}" pada ${matchingSegmentsCount} segmen?`)) {
+    if (!confirm(`Replace all ${matchCount} occurrences of "${findText}" with "${replaceText}" across ${matchingSegmentsCount} segments?`)) {
       return
     }
     setIsReplacing(true)
@@ -197,10 +197,10 @@ export default function CompleteDocument() {
       if (res?.session) {
         setSession(res.session)
       }
-      setReplaceMessage(`Berhasil mengganti ${res.replaced_count} kemunculan di ${res.updated_segments} segmen.`)
+      setReplaceMessage(`Replaced ${res.replaced_count} occurrences across ${res.updated_segments} segments.`)
       setTimeout(() => setReplaceMessage(null), 4000)
     } catch (err) {
-      alert(`Gagal mengganti teks: ${err.message}`)
+      alert(`Failed to replace text: ${err.message}`)
     } finally {
       setIsReplacing(false)
     }
@@ -264,7 +264,7 @@ export default function CompleteDocument() {
     setStatus('stopped')
     if (isMarathon) {
       stopMarathon()
-      setMarathonNotice('⏹ Marathon dihentikan.')
+      setMarathonNotice('⏹ Marathon stopped.')
     }
   }
 
@@ -296,8 +296,8 @@ export default function CompleteDocument() {
           <div className="marathon-banner">
             <div className="marathon-banner-info">
               <span className="marathon-pill">🏃 MARATHON</span>
-              <span>Dokumen <b>{marathonIndex + 1}</b> dari <b>{marathonFiles.length}</b>: <code style={{ fontSize: '.8rem' }}>{name}</code></span>
-              <span className="text-muted" style={{ fontSize: '.75rem' }}>(Paralel: {marathonParallel})</span>
+              <span>Document <b>{marathonIndex + 1}</b> of <b>{marathonFiles.length}</b>: <code style={{ fontSize: '.8rem' }}>{name}</code></span>
+              <span className="text-muted" style={{ fontSize: '.75rem' }}>(Parallel: {marathonParallel})</span>
             </div>
             <div className="marathon-banner-actions">
               {marathonIndex + 1 < marathonFiles.length && (
@@ -309,9 +309,9 @@ export default function CompleteDocument() {
                   }}
                   className="btn btn-ghost"
                   style={{ padding: '.2rem .5rem', fontSize: '.75rem' }}
-                  title="Lewati dokumen ini dan buka dokumen berikutnya"
+                  title="Skip this document and open the next one"
                 >
-                  Lewati ⏭
+                  Skip ⏭
                 </button>
               )}
               <button
@@ -319,7 +319,7 @@ export default function CompleteDocument() {
                 onClick={onStop}
                 className="btn btn-danger"
                 style={{ padding: '.2rem .6rem', fontSize: '.75rem' }}
-                title="Hentikan seluruh proses Marathon"
+                title="Stop the entire Marathon run"
               >
                 ⏹ Stop Marathon
               </button>
@@ -357,7 +357,7 @@ export default function CompleteDocument() {
           <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }}>
             To <input list="odt-lang-presets" value={targetLang} onChange={(e) => setTargetLang(e.target.value)} className="lang-input" />
           </label>
-          <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }} title="Jumlah request translasi paralel bersamaan">
+          <label style={{ flexDirection: 'row', alignItems: 'center', gap: '.4rem' }} title="Number of concurrent translation requests">
             Parallel <input
               type="number"
               min="1"
@@ -374,7 +374,7 @@ export default function CompleteDocument() {
             <button
               onClick={startRun}
               disabled={!providerReady}
-              title={!providerReady ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : undefined}
+              title={!providerReady ? 'Configure an active provider and model in Settings first' : undefined}
               className="btn btn-primary"
             >
               Start
@@ -385,15 +385,15 @@ export default function CompleteDocument() {
           {(status === 'running' || status === 'paused') && <button onClick={onStop} className="btn btn-danger">Stop</button>}
           <button onClick={onExport} className="btn btn-success">Export ODT</button>
           {(status === 'idle' || status === 'done' || status === 'stopped') && (
-            <button onClick={handleReset} className="btn btn-ghost" title="Hapus session dan mulai dari awal">Reset</button>
+            <button onClick={handleReset} className="btn btn-ghost" title="Clear session and start over">Reset</button>
           )}
 
           <button
             onClick={() => setShowFindReplace((prev) => !prev)}
             className={`btn ${showFindReplace ? 'btn-primary' : 'btn-ghost'}`}
-            title="Cari & Ganti Teks (Ctrl+F / Ctrl+H)"
+            title="Find & Replace Text (Ctrl+F / Ctrl+H)"
           >
-            🔍 Cari & Ganti
+            🔍 Find &amp; Replace
           </button>
 
           {statusBadge}
@@ -433,11 +433,11 @@ export default function CompleteDocument() {
           <div className="find-replace-bar">
             <div className="find-replace-inputs">
               <div className="find-replace-field">
-                <span className="find-label">Cari:</span>
+                <span className="find-label">Find:</span>
                 <input
                   ref={findInputRef}
                   type="text"
-                  placeholder="Kata yang dicari..."
+                  placeholder="Find text..."
                   value={findText}
                   onChange={(e) => setFindText(e.target.value)}
                   className="find-input"
@@ -445,10 +445,10 @@ export default function CompleteDocument() {
                 />
               </div>
               <div className="find-replace-field">
-                <span className="find-label">Ganti:</span>
+                <span className="find-label">Replace:</span>
                 <input
                   type="text"
-                  placeholder="Ganti dengan..."
+                  placeholder="Replace with..."
                   value={replaceText}
                   onChange={(e) => setReplaceText(e.target.value)}
                   className="replace-input"
@@ -474,8 +474,8 @@ export default function CompleteDocument() {
               {findText && (
                 <span className={`find-match-badge ${matchCount > 0 ? 'badge-match' : 'badge-empty'}`}>
                   {matchCount > 0
-                    ? `${matchCount} cocok (${matchingSegmentsCount} segmen)`
-                    : 'Tidak ada'}
+                    ? `${matchCount} match${matchCount === 1 ? '' : 'es'} (${matchingSegmentsCount} segs)`
+                    : 'No matches'}
                 </span>
               )}
 
@@ -485,14 +485,14 @@ export default function CompleteDocument() {
                 className="btn btn-warning"
                 style={{ padding: '.25rem .7rem', fontSize: '.8rem' }}
               >
-                {isReplacing ? 'Mengganti...' : 'Replace All'}
+                {isReplacing ? 'Replacing...' : 'Replace All'}
               </button>
 
               <button
                 onClick={() => setShowFindReplace(false)}
                 className="btn btn-ghost"
                 style={{ padding: '.25rem .5rem', fontSize: '.9rem', lineHeight: 1 }}
-                title="Tutup (Esc)"
+                title="Close (Esc)"
               >
                 ✕
               </button>

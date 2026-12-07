@@ -43,7 +43,7 @@ export async function bulkDownload(filenames, format = 'odt') {
   })
   if (!r.ok) {
     const err = await r.json().catch(() => ({}))
-    throw new Error(err.detail || 'Gagal membuat file ZIP')
+    throw new Error(err.detail || 'Failed to create ZIP archive')
   }
   const blob = await r.blob()
   const url = window.URL.createObjectURL(blob)

@@ -22,7 +22,7 @@ function LiveDropdown({ filename, navigate, ready }) {
         onClick={() => setOpen((v) => !v)}
         className="btn btn-success"
         style={{ display: 'inline-flex', alignItems: 'center', gap: '.35rem' }}
-        title="Pilih mode Live Translate atau Live Review"
+        title="Choose Live Translate or Live Review mode"
       >
         Live <span style={{ fontSize: '.65rem' }}>▼</span>
       </button>
@@ -32,7 +32,7 @@ function LiveDropdown({ filename, navigate, ready }) {
             type="button"
             className="dropdown-item"
             disabled={!ready}
-            title={!ready ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : undefined}
+            title={!ready ? 'Configure an active provider and model in Settings first' : undefined}
             style={!ready ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
             onClick={() => {
               if (!ready) return
@@ -77,7 +77,7 @@ function DownloadDropdown({ filename }) {
         onClick={() => setOpen((v) => !v)}
         className="btn btn-slate"
         style={{ display: 'inline-flex', alignItems: 'center', gap: '.35rem' }}
-        title="Download dokumen hasil terjemahan"
+        title="Download translated document"
       >
         Download <span style={{ fontSize: '.65rem' }}>▼</span>
       </button>
@@ -163,7 +163,7 @@ export default function Home() {
     try {
       await bulkDownload(selectedFiles, bulkFormat)
     } catch (err) {
-      alert(`Download gagal: ${err.message}`)
+      alert(`Download failed: ${err.message}`)
     } finally {
       setDownloadingZip(false)
     }
@@ -305,7 +305,7 @@ export default function Home() {
                 }}
                 className={`btn ${bulkMode ? 'btn-primary' : 'btn-ghost'}`}
                 style={{ padding: '.25rem .6rem', fontSize: '.8rem', display: 'flex', alignItems: 'center', gap: '.3rem' }}
-                title="Aktifkan mode pemilihan banyak file untuk download bulk ZIP"
+                title="Select multiple files for bulk ZIP download"
               >
                 <span>📦 Bulk Download</span>
               </button>
@@ -328,7 +328,7 @@ export default function Home() {
                 }}
                 className={`btn ${marathonMode ? 'btn-primary' : 'btn-ghost'}`}
                 style={{ padding: '.25rem .6rem', fontSize: '.8rem', display: 'flex', alignItems: 'center', gap: '.3rem' }}
-                title={!ready ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : 'Translasi otomatis beberapa dokumen berurutan dalam mode Complete'}
+                title={!ready ? 'Configure an active provider and model in Settings first' : 'Automatically translate multiple documents sequentially in Complete mode'}
               >
                 <span>🏃 Marathon</span>
               </button>
@@ -371,7 +371,7 @@ export default function Home() {
                     style={{ width: '16px', height: '16px', margin: 0, cursor: 'pointer' }}
                   />
                   <span>
-                    {allSelected ? 'Batalkan Pilihan Semua' : 'Pilih Semua'} ({selectedFiles.length}/{sortedFiles.length} terpilih)
+                    {allSelected ? 'Deselect All' : 'Select All'} ({selectedFiles.length}/{sortedFiles.length} selected)
                   </span>
                 </label>
                 {selectedFiles.length > 0 && !allSelected && (
@@ -381,14 +381,14 @@ export default function Home() {
                     className="btn btn-ghost"
                     style={{ padding: '.15rem .45rem', fontSize: '.75rem', color: '#64748b' }}
                   >
-                    Kosongkan
+                    Clear
                   </button>
                 )}
               </div>
 
               <div className="marathon-settings-controls">
-                <label style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: '.4rem', fontSize: '.82rem', fontWeight: 600, margin: 0 }} title="Jumlah request translasi paralel per dokumen">
-                  Paralel:
+                <label style={{ display: 'inline-flex', flexDirection: 'row', alignItems: 'center', gap: '.4rem', fontSize: '.82rem', fontWeight: 600, margin: 0 }} title="Concurrent translation requests per document">
+                  Parallel:
                   <input
                     type="number"
                     min="1"
@@ -407,7 +407,7 @@ export default function Home() {
                   className="btn btn-success"
                   style={{ padding: '.3rem .85rem', fontSize: '.85rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '.35rem' }}
                 >
-                  ▶ Mulai Marathon ({selectedFiles.length})
+                  ▶ Start Marathon ({selectedFiles.length})
                 </button>
 
                 <button
@@ -415,9 +415,9 @@ export default function Home() {
                   onClick={() => { setMarathonMode(false); setSelectedFiles([]) }}
                   className="btn btn-ghost"
                   style={{ padding: '.3rem .55rem', fontSize: '.85rem' }}
-                  title="Batal"
+                  title="Cancel"
                 >
-                  ✕ Batal
+                  ✕ Cancel
                 </button>
               </div>
             </div>
@@ -446,7 +446,7 @@ export default function Home() {
                     style={{ width: '16px', height: '16px', margin: 0, cursor: 'pointer' }}
                   />
                   <span>
-                    {allSelected ? 'Batalkan Pilihan Semua' : 'Pilih Semua'} ({selectedFiles.length}/{sortedFiles.length} terpilih)
+                    {allSelected ? 'Deselect All' : 'Select All'} ({selectedFiles.length}/{sortedFiles.length} selected)
                   </span>
                 </label>
                 {selectedFiles.length > 0 && !allSelected && (
@@ -456,7 +456,7 @@ export default function Home() {
                     className="btn btn-ghost"
                     style={{ padding: '.15rem .45rem', fontSize: '.75rem', color: '#64748b' }}
                   >
-                    Kosongkan
+                    Clear
                   </button>
                 )}
               </div>
@@ -483,7 +483,7 @@ export default function Home() {
                     className={`format-pill ${bulkFormat === 'both' ? 'active' : ''}`}
                     onClick={() => setBulkFormat('both')}
                   >
-                    Keduanya (ODT + PDF)
+                    Both (ODT + PDF)
                   </button>
                 </div>
 
@@ -494,7 +494,7 @@ export default function Home() {
                   className="btn btn-success"
                   style={{ padding: '.3rem .85rem', fontSize: '.85rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '.35rem' }}
                 >
-                  {downloadingZip ? 'Menyiapkan ZIP...' : `⬇ Download ZIP (${selectedFiles.length})`}
+                  {downloadingZip ? 'Preparing ZIP...' : `⬇ Download ZIP (${selectedFiles.length})`}
                 </button>
 
                 <button
@@ -502,9 +502,9 @@ export default function Home() {
                   onClick={() => { setBulkMode(false); setSelectedFiles([]) }}
                   className="btn btn-ghost"
                   style={{ padding: '.3rem .55rem', fontSize: '.85rem' }}
-                  title="Tutup Bulk Download"
+                  title="Close Bulk Download"
                 >
-                  ✕ Batal
+                  ✕ Cancel
                 </button>
               </div>
             </div>
@@ -559,14 +559,14 @@ export default function Home() {
                     <span className="file-progress-text">
                       {total > 0 ? (
                         percent === 100 ? (
-                          <span style={{ color: '#10b981', fontWeight: 600 }}>Selesai ({total}/{total})</span>
+                          <span style={{ color: '#10b981', fontWeight: 600 }}>Done ({total}/{total})</span>
                         ) : translated > 0 ? (
-                          <span><b>{translated}</b> / {total} diterjemahkan ({percent}%) • <span style={{ color: '#94a3b8' }}>{remaining} belum</span></span>
+                          <span><b>{translated}</b> / {total} translated ({percent}%) • <span style={{ color: '#94a3b8' }}>{remaining} left</span></span>
                         ) : (
-                          <span>Belum diterjemahkan (0 / {total})</span>
+                          <span>Untranslated (0 / {total})</span>
                         )
                       ) : (
-                        <span>0 segmen</span>
+                        <span>0 segments</span>
                       )}
                     </span>
                   </div>
@@ -576,7 +576,7 @@ export default function Home() {
                   <button
                     onClick={() => navigate(`/complete/${encodeURIComponent(filename)}`)}
                     disabled={!ready}
-                    title={!ready ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : undefined}
+                    title={!ready ? 'Configure an active provider and model in Settings first' : undefined}
                     className="btn btn-primary"
                   >
                     Complete

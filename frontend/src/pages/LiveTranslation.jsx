@@ -442,7 +442,7 @@ export default function LiveTranslation() {
           onClick={togglePreview}
           className={`btn ${showPreview ? 'btn-primary' : 'btn-ghost'}`}
           style={{ fontSize: '.78rem' }}
-          title="Tampilkan atau sembunyikan preview ODT asli di sebelah kanan"
+          title="Show or hide the live ODT preview panel on the right"
         >
           {showPreview ? 'Hide Preview' : 'Show Preview'}
         </button>
@@ -541,7 +541,7 @@ export default function LiveTranslation() {
                     fontWeight: 600,
                     color: reviewMode ? 'var(--blue)' : 'var(--text-muted)',
                   }}
-                  title="Dalam Review Mode, LLM tidak dipanggil otomatis saat membuka atau berpindah segmen"
+                  title="In Review Mode, the LLM is not called automatically when opening or switching segments"
                 >
                   <input
                     type="checkbox"
@@ -606,7 +606,7 @@ export default function LiveTranslation() {
                 <button
                   onClick={handleRetranslate}
                   disabled={streaming || !providerReady}
-                  title={!providerReady ? 'Konfigurasikan active provider & model di Settings terlebih dahulu' : undefined}
+                  title={!providerReady ? 'Configure an active provider and model in Settings first' : undefined}
                   className="btn btn-primary"
                 >
                   {streaming ? 'Translating…' : 'Re-translate'}
@@ -651,9 +651,9 @@ export default function LiveTranslation() {
               </span>
               <div style={{ display: 'flex', gap: '.25rem', marginLeft: '.25rem' }}>
                 {[
-                  { id: 'diff', label: 'Diff (Sebelahan)' },
-                  { id: 'translated', label: 'Terjemahan' },
-                  { id: 'source', label: 'Teks Sumber' },
+                  { id: 'diff', label: 'Diff (Side-by-Side)' },
+                  { id: 'translated', label: 'Translated' },
+                  { id: 'source', label: 'Source' },
                 ].map((opt) => (
                   <button
                     key={opt.id}
@@ -670,7 +670,7 @@ export default function LiveTranslation() {
               {previewSyncing && (
                 <span className="text-muted" style={{ fontSize: '.7rem' }}>Syncing…</span>
               )}
-              <div style={{ display: 'flex', gap: '.2rem', alignItems: 'center' }} title="Pilih engine render preview">
+              <div style={{ display: 'flex', gap: '.2rem', alignItems: 'center' }} title="Choose preview rendering engine">
                 {[
                   { id: 'html', label: 'HTML' },
                   { id: 'libreoffice', label: 'LibreOffice 1:1' },
@@ -691,7 +691,7 @@ export default function LiveTranslation() {
                 onClick={() => triggerSeamlessRefresh(true)}
                 className="btn btn-ghost"
                 style={{ padding: '.2rem .55rem', fontSize: '.72rem' }}
-                title="Render ulang preview ODT terbaru"
+                title="Re-render latest ODT preview"
               >
                 ↻ Refresh
               </button>
@@ -702,7 +702,7 @@ export default function LiveTranslation() {
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#fff', overflow: 'hidden' }}>
                   {previewMode === 'diff' && (
                     <div style={{ padding: '.25rem .6rem', fontSize: '.7rem', fontWeight: 600, background: '#f1f5f9', color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>
-                      Teks Sumber
+                      Source Text
                     </div>
                   )}
                   <iframe
@@ -720,7 +720,7 @@ export default function LiveTranslation() {
                 <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#fff', overflow: 'hidden' }}>
                   {previewMode === 'diff' && (
                     <div style={{ padding: '.25rem .6rem', fontSize: '.7rem', fontWeight: 600, background: '#f0fdf4', color: '#15803d', borderBottom: '1px solid var(--border)' }}>
-                      Terjemahan (Real ODT)
+                      Translated (Real ODT)
                     </div>
                   )}
                   <iframe

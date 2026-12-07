@@ -197,12 +197,12 @@ export default function Settings() {
                 value={general.preview_engine || 'html'}
                 onChange={e => setGeneral(p => ({ ...p, preview_engine: e.target.value }))}
               >
-                <option value="html">Native HTML / Python (Instan + Sorot Segmen)</option>
-                <option value="libreoffice">LibreOffice PDF (1:1 Akurat Sesuai Writer)</option>
+                <option value="html">Native HTML / Python (Instant + Segment Highlight)</option>
+                <option value="libreoffice">LibreOffice PDF (1:1 Exact Writer Layout)</option>
               </select>
             </label>
             <span className="text-muted" style={{ fontSize: '.76rem' }}>
-              Native HTML cepat &amp; menyorot segmen aktif; LibreOffice PDF menampilkan tata letak, halaman, dan titik Daftar Isi 1:1 persis LibreOffice Writer.
+              Native HTML is instant and highlights active segments; LibreOffice PDF preserves layout, pages, and Table of Contents leaders 1:1 matching LibreOffice Writer.
             </span>
           </div>
 

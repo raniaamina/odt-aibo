@@ -45,15 +45,15 @@ venv/bin/uvicorn backend.main:app --reload --port 8000
 cd frontend && npm run dev
 ```
 
-## Build Single Binary
+## Build Single Binary & Release
 
-Build a standalone executable containing backend, frontend, and Python runtime:
+Build the standalone executable (`dist/odt-aibo`) and release archives (`.tar.gz` and `.zip`):
 
 ```bash
-./build_binary.sh
+./release.sh
 ```
 
-The resulting executable is created at `./dist/odt-aibo`:
+You can also pass an explicit version (e.g. `./release.sh 0.1.0`). To run the resulting executable (`./dist/odt-aibo`):
 
 ```bash
 ./dist/odt-aibo
