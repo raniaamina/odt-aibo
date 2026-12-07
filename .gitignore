@@ -17,3 +17,4 @@ docs/
 *.zip
 *.tar.gz
 build_binary.sh
+release.sh

@@ -45,15 +45,35 @@ venv/bin/uvicorn backend.main:app --reload --port 8000
 cd frontend && npm run dev
 ```
 
-## Build Single Binary & Release
+## Run Standalone / Build Single Binary
 
-Build the standalone executable (`dist/odt-aibo`) and release archives (`.tar.gz` and `.zip`):
+You can run the unified app server directly (serving both API and built frontend):
 
 ```bash
-./release.sh
+cd frontend && npm run build && cd ..
+venv/bin/python entrypoint.py
 ```
 
-You can also pass an explicit version (e.g. `./release.sh 0.1.0`). To run the resulting executable (`./dist/odt-aibo`):
+Or package everything (backend, frontend, and Python runtime) into a single standalone executable using PyInstaller:
+
+```bash
+cd frontend && npm run build && cd ..
+venv/bin/pyinstaller --clean --noconfirm --onefile --name odt-aibo \
+  --add-data "frontend/dist:frontend/dist" \
+  --hidden-import uvicorn.logging \
+  --hidden-import uvicorn.loops \
+  --hidden-import uvicorn.loops.auto \
+  --hidden-import uvicorn.protocols \
+  --hidden-import uvicorn.protocols.http \
+  --hidden-import uvicorn.protocols.http.auto \
+  --hidden-import uvicorn.protocols.websockets \
+  --hidden-import uvicorn.protocols.websockets.auto \
+  --hidden-import uvicorn.lifespan.on \
+  --hidden-import uvicorn.lifespan.off \
+  entrypoint.py
+```
+
+The resulting executable is created at `./dist/odt-aibo`. To run it:
 
 ```bash
 ./dist/odt-aibo
