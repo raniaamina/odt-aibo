@@ -81,6 +81,10 @@ export async function saveProvider(data) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   })
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}))
+    throw new Error(body.detail || `Failed (${r.status})`)
+  }
   return r.json()
 }
 
@@ -90,6 +94,24 @@ export async function deleteProvider(id) {
 
 export async function fetchModels(providerId) {
   const r = await fetch(`${BASE}/providers/${providerId}/models`)
+  return r.json()
+}
+
+export async function fetchProviderHealth(providerId) {
+  const r = await fetch(`${BASE}/providers/${providerId}/health`)
+  return r.json()
+}
+
+export async function testProvider(providerId, model) {
+  const r = await fetch(`${BASE}/providers/${providerId}/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model }),
+  })
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}))
+    throw new Error(body.detail || `Failed (${r.status})`)
+  }
   return r.json()
 }
 
@@ -104,6 +126,10 @@ export async function setProviderModel(id, model) {
 
 export async function setActiveProvider(id) {
   const r = await fetch(`${BASE}/providers/active/${id}`, { method: 'POST' })
+  if (!r.ok) {
+    const body = await r.json().catch(() => ({}))
+    throw new Error(body.detail || `Failed (${r.status})`)
+  }
   return r.json()
 }
 
@@ -173,11 +199,12 @@ export async function replaceInSession(filename, find, replace, matchCase = fals
   return r.json()
 }
 
-export function liveStream(filename, segment_id, source, model = '', langs = {}) {
+export function liveStream(filename, segment_id, source, model = '', langs = {}, signal = undefined) {
   return fetch(`${BASE}/translate/live/stream`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ filename, segment_id, source, model, ...langs }),
+    signal,
   })
 }
 

@@ -15,6 +15,18 @@ export default function App() {
         <NavLink to="/" end className={({ isActive }) => isActive ? 'active' : undefined}>Home</NavLink>
         <NavLink to="/settings" className={({ isActive }) => isActive ? 'active' : undefined}>Settings</NavLink>
       </nav>
+      <datalist id="odt-lang-presets">
+        <option value="en">English (en)</option>
+        <option value="id">Indonesian (id)</option>
+        <option value="ja">Japanese (ja)</option>
+        <option value="zh">Chinese (zh)</option>
+        <option value="ko">Korean (ko)</option>
+        <option value="fr">French (fr)</option>
+        <option value="de">German (de)</option>
+        <option value="es">Spanish (es)</option>
+        <option value="ar">Arabic (ar)</option>
+        <option value="nl">Dutch (nl)</option>
+      </datalist>
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/live/:filename" element={<LiveTranslation />} />

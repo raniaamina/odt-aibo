@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { saveProvider } from '../api'
 
 const TYPES = ['lmstudio', 'ollama', 'openai', 'anthropic', 'openrouter', 'googleai', 'custom']
 const LOCAL_TYPES = ['lmstudio', 'ollama']
@@ -14,8 +13,9 @@ const TYPE_DEFAULTS = {
   custom:     { base_url: '' },
 }
 
-export default function ProviderForm({ onSave, onCancel }) {
-  const [form, setForm] = useState({
+export default function ProviderForm({ onSave, onCancel, initial }) {
+  const isEdit = !!initial
+  const [form, setForm] = useState(() => initial ? { ...initial } : {
     id: crypto.randomUUID(),
     type: 'lmstudio',
     label: '',
@@ -40,11 +40,11 @@ export default function ProviderForm({ onSave, onCancel }) {
 
   return (
     <div className="card" style={{ marginBottom: '1rem' }}>
-      <h3 style={{ marginBottom: '1rem', textTransform: 'none', letterSpacing: 0, fontSize: '1rem' }}>Add Provider</h3>
+      <h3 style={{ marginBottom: '1rem', textTransform: 'none', letterSpacing: 0, fontSize: '1rem' }}>{isEdit ? 'Edit Provider' : 'Add Provider'}</h3>
       <div style={{ display: 'grid', gap: '.75rem', maxWidth: 400 }}>
         <label>
           <span>Type</span>
-          <select value={form.type} onChange={e => handleTypeChange(e.target.value)}>
+          <select value={form.type} onChange={e => handleTypeChange(e.target.value)} disabled={isEdit}>
             {TYPES.map(t => <option key={t} value={t}>{t}</option>)}
           </select>
         </label>
